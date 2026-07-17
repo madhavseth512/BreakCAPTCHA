@@ -52,8 +52,10 @@ def convert(model_path, tfjs_output, extension_dir):
     print(f"Mirrored model -> '{ext_model_dir}/'")
 
     print("\nPhase 5 complete. Next steps:")
-    print("  1. Download tf.min.js and place it at extension/lib/tf.min.js")
-    print("     https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js")
+    print("  1. Download the three CPU-only TF.js bundles into extension/lib/")
+    print("     (tf-core, tf-layers, tf-backend-cpu @4.10.0 — the monolithic")
+    print("      tf.min.js is CSP-blocked in MV3; see README Phase 6 for the")
+    print("      one-liner that fetches all three).")
     print("  2. python extension/generate_icons.py")
     print("  3. chrome://extensions -> Developer mode -> Load unpacked -> extension/")
 

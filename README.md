@@ -55,11 +55,12 @@ BreakCAPTCHA/
 │   └── convert_to_tfjs.py        # Phase 4: Keras → TF.js conversion
 ├── extension/
 │   ├── manifest.json             # Chrome Manifest V3
-│   ├── content.js                # CAPTCHA detection + solving
-│   ├── background.js             # Service worker
-│   ├── popup.html / popup.js     # Toggle UI
-│   ├── preprocessing.js          # Browser-side image preprocessing
-│   ├── solver.js                 # TF.js model loading + inference
+│   ├── detector.js               # Layered CAPTCHA detection + input association
+│   ├── content.js                # Detection orchestration, pixel extraction, input fill
+│   ├── background.js             # Service worker: model host + CORS-exempt fetch
+│   ├── popup.html / popup.js     # Auto-solve toggle, last result, manual "Solve now"
+│   ├── preprocessing.js          # Worker-side RGBA → grayscale tensor
+│   ├── solver.js                 # Worker-side TF.js model loading + CTC decode
 │   ├── lib/                      # TF.js CPU bundles (gitignored — see Phase 6)
 │   └── tfjs_model/               # Converted model files (gitignored)
 ├── requirements.txt
@@ -268,8 +269,15 @@ python -m http.server 8080 --directory test_page
 
 1. Open `http://localhost:8080` in Chrome
 2. Reload the tab so the content scripts inject (first load after extension install)
-3. Click the **BreakCAPTCHA** toolbar icon → click **Solve CAPTCHA**
-4. The decoded text fills the input automatically — click **Check** to verify
+3. With **Auto-solve** on (the default), the extension detects the CAPTCHA and fills
+   the input on its own — click **Check** to verify. Clicking **Next** swaps the
+   image and it re-solves automatically.
+4. Or open the **BreakCAPTCHA** popup and click **Solve now** to solve on demand, or
+   flip the toggle off to disable auto-solving.
+
+> **Tip:** open the service-worker console (`chrome://extensions` → BreakCAPTCHA →
+> *Inspect views: service worker*) to watch the `Model loaded` log and confirm
+> `tf.memory()` `numTensors` stays flat across solves.
 
 ---
 
@@ -281,7 +289,7 @@ Preprocessing is deliberately minimal — the CRNN learns its own features, so t
 
 Earlier versions used Otsu binarization, but the `captcha` library renders colored glyphs over noise curves: a global threshold merges glyphs with the noise and destroys the stroke detail the convolutional layers rely on. Feeding full grayscale keeps that signal intact.
 
-The same pipeline is re-implemented in JavaScript (`preprocessing.js`) for browser-side use, matching the Python output without requiring OpenCV.js.
+The same pipeline is re-implemented in JavaScript (`preprocessing.js`, run in the extension's service worker) matching the Python output without requiring OpenCV.js.
 
 ### Model
 
@@ -304,15 +312,19 @@ Why CRNN+CTC over the earlier per-character CNN: the previous design used global
 
 ### Chrome Extension
 
-The extension runs fully client-side with no CDN requests at runtime. Inference runs in the popup page (a normal browser HTML context), not in the content script's isolated world — this is required because Chrome MV3 isolates content scripts from the page's `window`, which prevents the TF.js UMD global from registering correctly there.
+The extension runs fully client-side with no CDN requests at runtime, and works hands-free: it detects CAPTCHAs, runs the model, and fills the answer without any click. An **Auto-solve** toggle (stored in `chrome.storage.local`) gates that behavior, and the popup's **Solve now** button covers the manual case.
 
-Three separate TF.js packages are bundled locally (`tf-core`, `tf-layers`, `tf-backend-cpu`) rather than the monolithic `tf.min.js`. The full bundle includes the WebGL backend, which compiles GLSL shaders using `new Function()` — blocked by Chrome MV3's strict CSP even in popup pages. The CPU-only split avoids this entirely.
+**Where inference runs.** The model is hosted in the **background service worker**, not the content script or popup. Chrome MV3 isolates content scripts from the page's `window`, which prevents the TF.js UMD global from registering there; and hands-free operation means solving while no popup is open, so the popup can't host the model either. The worker is the one context that is both isolated from those problems and persistent.
 
-All tensor operations use TF.js's functional API (`tf.squeeze(t, axes)`, `tf.argMax(t, axis)`) rather than tensor instance methods. When loading `tf-layers` and `tf-core` as separate UMD bundles, the layers model's output tensors carry `tf-layers`' internal Tensor prototype rather than `window.tf`'s — instance methods like `.squeeze()` are absent. The functional forms from `window.tf` operate on the shared backend registry and work correctly regardless of which Tensor class created the tensor.
+**Why the CPU-only bundles.** Three separate TF.js packages are bundled locally (`tf-core`, `tf-layers`, `tf-backend-cpu`) rather than the monolithic `tf.min.js`. The full bundle includes the WebGL backend, which compiles GLSL shaders using `new Function()` — blocked by Chrome MV3's strict CSP, in the service worker as much as anywhere. The CPU-only split avoids this entirely. All tensor operations use TF.js's functional API (`tf.squeeze(t, axes)`, `tf.argMax(t, axis)`): with `tf-layers` and `tf-core` loaded as separate UMD bundles, the model's output tensors carry `tf-layers`' internal Tensor prototype, so instance methods like `.squeeze()` are absent — the functional forms operate on the shared backend registry and work regardless.
 
-The inference flow: content script detects the CAPTCHA `<img>` element, draws it to an offscreen 200×32 canvas, and sends the raw RGBA pixel array to the popup via message passing. The popup's JS preprocessing pipeline converts RGBA to grayscale using the same formula as Python's `cv2.COLOR_BGR2GRAY` and normalizes to [0,1]. The CRNN produces a 50-step softmax sequence; a greedy CTC decode (reimplemented in JS) collapses repeated tokens, strips the blank, and maps indices to characters. The result is filled into the nearest CAPTCHA input field.
+**Generalized detection** (`detector.js`). Real CAPTCHAs live in wildly varied DOM, so detection is layered from specific to speculative: (1) ~15 attribute selectors (`src`/`id`/`class`/`alt` containing captcha/verify/securimage/…), (2) container selectors (`.captcha img`, `[id*="captcha"] img`), and (3) a dimension-and-context heuristic for unlabelled images — small, wide, landscape, inside a form with a text input, near a refresh control or a "security code" label. The matching input field is found within the image's own form, skipping username/email/password fields. A debounced `MutationObserver` handles AJAX-injected CAPTCHAs and clears the solved flag when an `<img>`'s `src` is swapped, so a refreshed CAPTCHA is re-solved.
 
-Character class ordering is loaded at runtime from `char_classes.json` (generated during training), not hardcoded — ensuring the extension's label mapping always matches the model exactly.
+**CORS.** Content scripts run in the page's security context, so a canvas drawn from a cross-origin CAPTCHA image is *tainted* and `getImageData()` throws. Same-origin images take the fast path (content-script canvas → pixels). Cross-origin images fall back to the worker, whose `fetch()` is exempt from the page's same-origin policy via `host_permissions: ["<all_urls>"]`; it fetches the image, rasterizes it on an `OffscreenCanvas`, and reads the pixels there. Both paths draw to the model's 200×32 input, so preprocessing is identical.
+
+**The decode.** Preprocessing converts RGBA to grayscale with the same weights as Python's `cv2.COLOR_BGR2GRAY` and normalizes to [0,1]. The CRNN produces a 50-step softmax sequence; a greedy CTC decode (reimplemented in JS) collapses repeated tokens, strips the blank, and maps indices to characters. Character class ordering — and the blank index — are loaded at runtime from `char_classes.json`, not hardcoded, so the extension's label mapping always matches the model.
+
+> **Scope.** This solves simple text-based image CAPTCHAs resembling the training generator. It does **not** handle reCAPTCHA, hCaptcha, Cloudflare Turnstile, or slide/rotate puzzles. It also cannot reach into cross-origin `<iframe>`s (`all_frames: true` covers same-origin frames only) or read `blob:` image URLs from the worker path.
 
 ---
 
