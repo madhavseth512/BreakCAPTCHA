@@ -48,7 +48,15 @@ DEFAULT_HOLDOUT = "svg_captcha"
 
 def generate_dataset(count, seed, output_dir, generators, min_len, max_len, fresh):
     if fresh and os.path.exists(output_dir):
+        # Deleting tens of thousands of small files takes minutes on Windows and
+        # is completely silent, which twice looked like a hung generator. Say so.
+        existing = len([f for f in os.listdir(output_dir) if f.endswith(".png")])
+        if existing:
+            print(f"Clearing {existing} existing images from '{output_dir}' "
+                  f"(this can take a few minutes)... ", end="", flush=True)
         shutil.rmtree(output_dir)
+        if existing:
+            print("done.")
     os.makedirs(output_dir, exist_ok=True)
 
     per_gen = count // len(generators)

@@ -38,10 +38,10 @@
 
     input.captcha-input {
       font-size: 24px;
-      letter-spacing: 6px;
+      letter-spacing: 4px;
       text-align: center;
       text-transform: uppercase;
-      width: 180px;
+      width: 240px;
       padding: 8px 12px;
       border: 2px solid #ccc;
       border-radius: 8px;
@@ -86,7 +86,10 @@
 
   <div class="card">
     <img class="captcha-image" id="captchaImg" src="" alt="CAPTCHA" width="200" height="80">
-    <input class="captcha-input" id="captchaInput" type="text" maxlength="4"
+    <!-- maxlength tracks MAX_CHARS in model_architecture.py; the model now
+         handles 4-8 characters, and a maxlength of 4 would silently truncate
+         a correct 8-character answer as the extension typed it in. -->
+    <input class="captcha-input" id="captchaInput" type="text" maxlength="8"
            placeholder="????" autocomplete="off" spellcheck="false">
 
     <div class="btns">
