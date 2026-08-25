@@ -289,7 +289,8 @@ def finalize(data_dir, output_dir, norm):
     return True
 
 
-def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False):
+def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False,
+          steps_per_epoch=None):
     os.makedirs(output_dir, exist_ok=True)
     tf.random.set_seed(SEED)
     np.random.seed(SEED)
@@ -352,12 +353,25 @@ def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False)
     val_ds   = make_dataset(X_val,   y_val,   len_val,   batch_size, shuffle=False)
 
     print(f"\nTraining for up to {epochs} epochs  (batch_size={batch_size})...\n")
+    fit_kwargs = {}
+    if steps_per_epoch:
+        # Shorter epochs mean more frequent checkpoints. On a machine where long
+        # runs get interrupted, a 750-step epoch killed at step 749 loses
+        # everything since the last save; 150-step epochs checkpoint five times
+        # as often for the same total work. The dataset repeats so each short
+        # epoch continues through the data rather than restarting it.
+        train_ds = train_ds.repeat()
+        fit_kwargs['steps_per_epoch'] = steps_per_epoch
+        print('Short epochs: ' + str(steps_per_epoch) + ' steps each (' +
+              str(steps_per_epoch * batch_size) + ' samples) for frequent checkpoints')
+
     history = training_model.fit(
         train_ds,
         validation_data=val_ds,
         epochs=epochs,
         callbacks=callbacks,
         verbose=1,
+        **fit_kwargs,
     )
 
     # Do NOT trust EarlyStopping to have restored the best weights: it only does so
@@ -399,6 +413,9 @@ def parse_args():
                              "comparison can be re-run. See model_architecture.py.")
     parser.add_argument("--no-augment", action="store_true", dest="no_augment",
                         help="Disable training-time augmentation.")
+    parser.add_argument("--steps-per-epoch", type=int, default=0, dest="steps_per_epoch",
+                        help="Cap steps per epoch so checkpoints happen more often. "
+                             "Useful when long runs get interrupted; 0 = full pass.")
     parser.add_argument("--resume",     action="store_true",
                         help="Continue from best_weights.h5 in --output if present.")
     parser.add_argument("--finalize",   action="store_true",
@@ -425,4 +442,5 @@ if __name__ == "__main__":
             norm=args.norm,
             augment=not args.no_augment,
             resume=args.resume,
+            steps_per_epoch=args.steps_per_epoch or None,
         )
