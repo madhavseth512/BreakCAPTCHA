@@ -52,7 +52,7 @@ BreakCAPTCHA/
 │   ├── train.py                  # Phase 3: training script
 │   └── evaluate.py               # Evaluation and metrics
 ├── export/
-│   └── convert_to_tfjs.py        # Phase 4: Keras → TF.js conversion
+│   └── convert_to_tfjs.py        # Phase 5: Keras → TF.js conversion
 ├── extension/
 │   ├── manifest.json             # Chrome Manifest V3
 │   ├── detector.js               # Layered CAPTCHA detection + input association
@@ -131,7 +131,7 @@ venv\Scripts\activate          # Windows
 pip install -r requirements.txt
 ```
 
-> **Note:** TensorFlow 2.15 on native Windows runs on CPU only. GPU training requires WSL2. For this model size (~300K parameters, ~40K samples), CPU training completes in under 15 minutes.
+> **Note:** TensorFlow 2.15 on native Windows runs on CPU only. GPU training requires WSL2. This model is ~1.6M parameters and the full run trains on 40,000 samples, which takes **roughly 3.5 hours on CPU** (the figure reported in [Limitations](#limitations)). The `--overfit 100` wiring gate finishes in a couple of minutes — run that first.
 
 ---
 
@@ -142,10 +142,12 @@ Run each phase in order from the project root with the virtual environment activ
 ### Phase 1 — Generate Training Data
 
 ```bash
-python -m data.generate_captchas
+python -m data.generate_captchas --count 50000
 ```
 
-Generates 10,000 synthetic CAPTCHA images into `data/dataset/`. Labels are embedded in filenames (`ABCD_00001.png`).
+Generates synthetic CAPTCHA images into `data/dataset/`. Labels are embedded in filenames (`ABCD_00001.png`).
+
+> **Reproducing the reported numbers:** `--count` defaults to **10,000**, but the accuracy in [Results](#results) comes from **50,000** images — Phase 2's 80/20 split turns that into the 40,000 train / 10,000 validation sets quoted throughout. Pass `--count 50000` as shown above; the default is only a quick smoke run.
 
 Options:
 ```

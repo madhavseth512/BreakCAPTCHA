@@ -54,6 +54,12 @@ async function _solveFromUrl(url) {
 
     const canvas = new OffscreenCanvas(MODEL_W, MODEL_H);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    // A fresh canvas is transparent black. Python's cv2.imread drops the alpha
+    // channel entirely, so training never saw compositing — a CAPTCHA PNG with
+    // transparency would composite onto black here and invert glyph polarity
+    // relative to what the model was trained on. Paint white first to match.
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, MODEL_W, MODEL_H);
     ctx.drawImage(bitmap, 0, 0, MODEL_W, MODEL_H);
     bitmap.close();
 

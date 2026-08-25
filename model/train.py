@@ -8,6 +8,8 @@ Loads from data_dir:
 
 Saves to output_dir:
     captcha_model.h5      — best inference model (image -> softmax), lowest val_loss
+    best_weights.h5       — raw weights of the lowest-val_loss epoch (the checkpoint
+                            captcha_model.h5 is rebuilt from; kept for auditing)
     char_classes.json     — copied for evaluate.py / the extension
     training_history.png  — total loss + per-char & full-CAPTCHA accuracy curves
 
@@ -226,13 +228,18 @@ def train(data_dir, output_dir, epochs, batch_size):
     training_model.compile(optimizer=Adam(learning_rate=2e-3, clipnorm=1.0))
     inference_model.summary()
 
-    model_path = os.path.join(output_dir, "captcha_model.h5")
+    model_path        = os.path.join(output_dir, "captcha_model.h5")
+    best_weights_path = os.path.join(output_dir, "best_weights.h5")
     callbacks = [
         DecodeAccuracy(inference_model, X_val, y_val),
         EarlyStopping(monitor="val_loss", patience=8, restore_best_weights=True, verbose=1),
         ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=4, verbose=1),
-        # Save the INFERENCE model (image -> softmax); that is what evaluate.py loads.
-        ModelCheckpoint(model_path, monitor="val_loss", save_best_only=True, verbose=1),
+        # Weights-only, to its own file. Checkpointing the whole model here would
+        # write the *training* graph (custom CTCLayer and all) to captcha_model.h5,
+        # which evaluate.py cannot load without custom_objects if a run dies partway.
+        # captcha_model.h5 is now written exactly once, after training, below.
+        ModelCheckpoint(best_weights_path, monitor="val_loss", save_best_only=True,
+                        save_weights_only=True, verbose=1),
     ]
 
     train_ds = make_dataset(X_train, y_train, batch_size, shuffle=True)
@@ -247,8 +254,22 @@ def train(data_dir, output_dir, epochs, batch_size):
         verbose=1,
     )
 
-    # ModelCheckpoint saved the training graph; re-save the clean inference model
-    # at the best (restored) weights so evaluate.py / TF.js get image -> softmax.
+    # Do NOT trust EarlyStopping to have restored the best weights: it only does so
+    # from on_epoch_end, when patience is actually exceeded. A run that uses every
+    # epoch without triggering ends on the LAST epoch's weights instead — and with
+    # validation swinging as hard as it does early on (see README), that can be a
+    # far worse model than the checkpoint. Reload the checkpoint unconditionally.
+    #
+    # The load targets training_model because that is the graph that wrote the file;
+    # inference_model shares the same layer objects (CTCLayer holds no weights), so
+    # the reload lands on it too.
+    if os.path.exists(best_weights_path):
+        training_model.load_weights(best_weights_path)
+        print(f"Restored best weights <- '{best_weights_path}'")
+    else:
+        print(f"WARNING: no checkpoint at '{best_weights_path}' — "
+              f"saving the final-epoch weights instead.")
+
     inference_model.save(model_path)
     print(f"Inference model saved -> '{model_path}'")
 

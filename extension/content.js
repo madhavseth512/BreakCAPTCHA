@@ -117,6 +117,12 @@ function _tryExtractPixels(img) {
         canvas.width  = MODEL_W;
         canvas.height = MODEL_H;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        // A fresh canvas is transparent black. Python's cv2.imread drops the alpha
+        // channel entirely, so training never saw compositing — a CAPTCHA PNG with
+        // transparency would composite onto black here and invert glyph polarity
+        // relative to what the model was trained on. Paint white first to match.
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, MODEL_W, MODEL_H);
         ctx.drawImage(img, 0, 0, MODEL_W, MODEL_H);
         // Throws SecurityError if tainted.
         const data = ctx.getImageData(0, 0, MODEL_W, MODEL_H).data;
