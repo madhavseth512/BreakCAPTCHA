@@ -1,22 +1,27 @@
 # Cross-Generator Evaluation
 
-The model is trained on `captcha.ImageCaptcha` with its bundled font. Every row below except the control uses a renderer the model has never seen. `captcha_baseline` is the control: it should reproduce the in-distribution accuracy, and anything else means the harness is at fault rather than the model.
+Each row is a different renderer. The `Seen in training?` column is authoritative and comes from `data/processed/dataset_info.json`: rows marked `trained` report IN-DISTRIBUTION accuracy. Only rows marked `HELD OUT` measure generalization to a renderer the model has never seen -- do not read the trained rows as evidence of transfer.
 
-| Generator | n | Exact | Per-char | CER | Len-err | Description |
-|---|---:|---:|---:|---:|---:|---|
-| `captcha_baseline` | 300 | **95.67%** | 99.00% | 0.011 | 0.3% | captcha.ImageCaptcha, bundled font (identical to training data) |
-| `captcha_fonts` | 300 | **28.67%** | 72.96% | 0.289 | 6.0% | captcha.ImageCaptcha with system fonts (font shift, same renderer) |
-| `securimage_style` | 300 | **0.33%** | 22.55% | 0.794 | 18.3% | Securimage-style sine warp + strike-through line + per-char rotation |
-| `claptcha` | 300 | **0.00%** | 16.13% | 0.852 | 32.3% | claptcha PyPI package (PIL renderer, arc/line noise, resample warp) |
-| `svg_captcha` | 300 | **0.00%** | 0.00% | 0.969 | 96.0% | svg-captcha npm package (vector glyphs, rasterised by Chrome) |
+> **This model was trained for 6 of 40 epochs** before the run was interrupted; the numbers below are a lower bound, not a converged result.
 
-**Domain gap:** control 95.67% exact vs 0.00%–28.67% on held-out renderers — a drop of 67.0 to 95.7 points.
+| Generator | Seen in training? | n | Exact | Per-char | CER | Len-err |
+|---|:--:|---:|---:|---:|---:|---:|
+| `captcha_baseline` | trained | 300 | **79.00%** | 95.07% | 0.067 | 5.3% |
+| `captcha_fonts` | trained | 300 | **79.67%** | 95.42% | 0.069 | 5.3% |
+| `securimage_style` | trained | 300 | **86.33%** | 97.38% | 0.037 | 4.7% |
+| `claptcha` | trained | 300 | **74.00%** | 92.69% | 0.078 | 2.0% |
+| `svg_captcha` | **HELD OUT** | 300 | **0.00%** | 22.02% | 0.907 | 58.0% |
+
+Only `svg_captcha` measures generalization: the other rows are renderers the model was trained on, so they report in-distribution accuracy.
+
+
+**Domain gap:** control 79.00% exact vs 0.00%–86.33% on held-out renderers — a drop of -7.3 to 79.0 points.
 
 
 ## Sample predictions
 
-- **`captcha_baseline`**: 040T->040T  0BQY->0BQY  0MPX->0MPX  0NUD->0NUD  0QCE->OQCE X  0SVQ->0SVQ  0X4H->0X4H  10JR->1OJR X
-- **`captcha_fonts`**: 04BH->O4BH X  07YY->07YY  08OK->08OK  0HIO->0HTD X  0R1A->OH7A X  0UAW->OUVV X  0UG4->OUGA X  10E6->I0E6 X
-- **`securimage_style`**: 038D->LJHU X  04CO->OACD X  0A53->PA5P X  0EAT->LCAI X  0JPT->QLP1 X  0O2Q->CL2P X  12OI->L2MI X  12P7->TIP7 X
-- **`claptcha`**: 0ALM->CVVQ X  0FB9->OZ5 X  0JP4->7J71 X  0LDA->ZX7L X  0YZS->0TZT X  11N7->J1T17 X  13Q9->JFIP X  1496->L7PE X
-- **`svg_captcha`**: 01H5->LL X  0HE0->L1 X  0N6J->LL X  0YNV->L1 X  140S->L1 X  1AX2->V1 X  1DUN->L1 X  1OKA->LL X
+- **`captcha_baseline`**: 040T->040T  0BQY->0BQY  0MPX->0MPX  0NUD->0NU0 X  0QCE->0QCE  0SVQ->0SVQ  0X4H->0X4H  10JR->10JR
+- **`captcha_fonts`**: 04BH->O4BH X  07YY->07YY  08OK->08OK  0HIO->0HIP X  0R1A->0EM X  0UAW->0UAW  0UG4->0UG4  10E6->I0E6 X
+- **`securimage_style`**: 038D->038D  04CO->04CO  0A53->0A53  0EAT->OEAT X  0JPT->0JPT  0O2Q->OO2Q X  12OI->12OI  12P7->I12P7 X
+- **`claptcha`**: 0ALM->OALM X  0FB9->0EB9 X  0JP4->0JP4  0LDA->OLDA X  0YZS->0YLS X  11N7->11N7  13Q9->J3Q9 X  1496->1496
+- **`svg_captcha`**: 01H5->MCS X  0HE0->MMCM X  0N6J->MMUCV X  0YNV->MHJCV X  140S->WM0S X  1AX2->WMH9 X  1DUN->WUNJC X  1OKA->WOMLM X

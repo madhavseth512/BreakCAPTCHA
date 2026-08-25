@@ -262,7 +262,34 @@ def run_overfit_check(data_dir, n, batch_size, norm):
     return False
 
 
-def train(data_dir, output_dir, epochs, batch_size, norm, augment):
+def finalize(data_dir, output_dir, norm):
+    """Rebuild captcha_model.h5 from best_weights.h5 without retraining.
+
+    A run that dies before its final save leaves the checkpoint on disk but no
+    usable inference model -- captcha_model.h5 still holds whatever was there
+    before. Because the checkpoint is weights-only (see the ModelCheckpoint
+    comment in train()), it can be reattached to a freshly built graph here with
+    no custom_objects and no training.
+    """
+    best_weights_path = os.path.join(output_dir, "best_weights.h5")
+    model_path = os.path.join(output_dir, "captcha_model.h5")
+    if not os.path.exists(best_weights_path):
+        print(f"ERROR: no checkpoint at '{best_weights_path}'.")
+        return False
+
+    inference_model = build_model(norm=norm)
+    training_model = build_training_model(inference_model)
+    training_model.load_weights(best_weights_path)
+    inference_model.save(model_path)
+    print(f"Rebuilt '{model_path}' from '{best_weights_path}'")
+
+    src = os.path.join(data_dir, "char_classes.json")
+    if os.path.exists(src):
+        shutil.copy(src, os.path.join(output_dir, "char_classes.json"))
+    return True
+
+
+def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False):
     os.makedirs(output_dir, exist_ok=True)
     tf.random.set_seed(SEED)
     np.random.seed(SEED)
@@ -290,6 +317,19 @@ def train(data_dir, output_dir, epochs, batch_size, norm, augment):
 
     model_path        = os.path.join(output_dir, "captcha_model.h5")
     best_weights_path = os.path.join(output_dir, "best_weights.h5")
+
+    # --resume picks up an earlier run's checkpoint. Long CPU runs get
+    # interrupted, and restarting from random weights each time wastes hours of
+    # progress that is already on disk. Optimizer state is NOT restored, so the
+    # LR schedule starts over -- fine for continuing, not a true resume.
+    if resume:
+        if os.path.exists(best_weights_path):
+            training_model.load_weights(best_weights_path)
+            print(f"Resuming from '{best_weights_path}' (weights only; "
+                  f"optimizer state and LR schedule restart)")
+        else:
+            print(f"--resume given but no checkpoint at '{best_weights_path}'; "
+                  f"starting fresh.")
 
     # Validation images are normalized once here; the callback decodes them
     # directly rather than going back through the dataset pipeline.
@@ -359,6 +399,11 @@ def parse_args():
                              "comparison can be re-run. See model_architecture.py.")
     parser.add_argument("--no-augment", action="store_true", dest="no_augment",
                         help="Disable training-time augmentation.")
+    parser.add_argument("--resume",     action="store_true",
+                        help="Continue from best_weights.h5 in --output if present.")
+    parser.add_argument("--finalize",   action="store_true",
+                        help="Rebuild captcha_model.h5 from best_weights.h5 and exit. "
+                             "Use when a run was interrupted before its final save.")
     parser.add_argument("--overfit",    type=int, default=0,
                         help="Gate 4: train+eval on this many samples to verify wiring (e.g. 100)")
     return parser.parse_args()
@@ -366,7 +411,9 @@ def parse_args():
 
 if __name__ == "__main__":
     args = parse_args()
-    if args.overfit > 0:
+    if args.finalize:
+        sys.exit(0 if finalize(args.data, args.output, args.norm) else 1)
+    elif args.overfit > 0:
         ok = run_overfit_check(args.data, args.overfit, args.batch_size, args.norm)
         sys.exit(0 if ok else 1)
     else:
@@ -377,4 +424,5 @@ if __name__ == "__main__":
             batch_size=args.batch_size,
             norm=args.norm,
             augment=not args.no_augment,
+            resume=args.resume,
         )

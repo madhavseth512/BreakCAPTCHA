@@ -189,12 +189,13 @@ def _report(results, samples, out_dir, trained_on=None):
     lines = []
     lines.append("# Cross-Generator Evaluation\n")
     lines.append(
-        "The model is trained on `captcha.ImageCaptcha` with its bundled font. "
-        "Every row below except the control uses a renderer the model has never "
-        "seen. `captcha_baseline` is the control: it should reproduce the "
-        "in-distribution accuracy, and anything else means the harness is at "
-        "fault rather than the model.\n"
+        "Each row is a different renderer. The `Seen in training?` column is "
+        "authoritative and comes from `data/processed/dataset_info.json`: rows "
+        "marked `trained` report IN-DISTRIBUTION accuracy. Only rows marked "
+        "`HELD OUT` measure generalization to a renderer the model has never "
+        "seen -- do not read the trained rows as evidence of transfer."
     )
+    lines.append("")
     lines.append("| Generator | Seen in training? | n | Exact | Per-char | CER | Len-err |")
     lines.append("|---|:--:|---:|---:|---:|---:|---:|")
     for name, m in results.items():
