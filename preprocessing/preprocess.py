@@ -5,19 +5,30 @@ No segmentation, no binarization. The full grayscale CAPTCHA is fed to the
 network and CTC handles character alignment internally.
 
 Pipeline (per image):
-    load PNG -> resize to 32x200 (HxW) -> grayscale -> normalize to [0.0, 1.0]
+    load PNG -> resize to 32x200 (HxW) -> grayscale -> store as uint8
 
 Why no Otsu threshold: the `captcha` library renders colored glyphs over noise
 curves; a global threshold merges glyphs with the noise and discards the stroke
 detail the CNN learns from. Modern CRNNs prefer rich grayscale input.
 
+Why uint8 on disk, not float32: the arrays are the pixels, and pixels are 8-bit.
+Storing them as float32 made data/processed/ 1.2 GB for a 485 MB source set —
+2.5x larger than the PNGs it came from — and forced a ~2.6 GB peak while
+building. train.py divides by 255 inside the tf.data pipeline instead, which
+costs nothing and keeps the same numerics.
+
+Variable length: labels are padded to MAX_CHARS and the true length of each is
+stored alongside. CTC consumes the lengths directly; the padding is never read.
+
 Saves to output_dir:
-    X_train.npy        shape (N_train, 32, 200, 1)  float32
-    X_val.npy          shape (N_val,   32, 200, 1)  float32
-    y_train.npy        shape (N_train, 4)           int32   (character indices)
-    y_val.npy          shape (N_val,   4)           int32
-    char_classes.json  ['0'..'9', 'A'..'Z']  — index ordering (blank = index 36, implicit)
-    sample_check.png   5 preprocessed images for visual sanity-check (gate 1)
+    X_train.npy        shape (N_train, 32, 200, 1)  uint8
+    X_val.npy          shape (N_val,   32, 200, 1)  uint8
+    y_train.npy        shape (N_train, MAX_CHARS)   int32  (padded with 0)
+    y_val.npy          shape (N_val,   MAX_CHARS)   int32
+    len_train.npy      shape (N_train,)             int32  (true label lengths)
+    len_val.npy        shape (N_val,)               int32
+    char_classes.json  ['0'..'9', 'A'..'Z']  — index ordering (blank = 36)
+    sample_check.png   preprocessed images for visual sanity-check (gate 1)
 
 Usage:
     python -m preprocessing.preprocess
@@ -25,6 +36,7 @@ Usage:
 """
 
 import os
+import sys
 import json
 import argparse
 import cv2
@@ -32,19 +44,27 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from sklearn.preprocessing import LabelEncoder
 from sklearn.model_selection import train_test_split
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from model.model_architecture import (  # noqa: E402
+    CLASSES, NUM_CLASSES, MAX_CHARS, BLANK_INDEX,
+)
 
 TARGET_H = 32
 TARGET_W = 200
-N_CHARS = 4
 SEED = 42
+
+# Single source of truth for char -> index, from the fixed alphabet.
+CHAR_TO_INDEX = {c: i for i, c in enumerate(CLASSES)}
 
 
 def load_and_preprocess(path):
     """Load a CAPTCHA PNG, resize to (TARGET_H, TARGET_W), grayscale, normalize.
 
-    No thresholding — the network sees the full grayscale glyphs.
+    Returns float32 in [0, 1] — the form the model consumes. The .npy cache
+    stores uint8 instead (see module docstring); this function stays float so
+    inference paths (benchmark/evaluate_ood.py) can use it directly.
     """
     img = cv2.imread(path)
     if img is None:
@@ -55,15 +75,31 @@ def load_and_preprocess(path):
     return norm.reshape(TARGET_H, TARGET_W, 1)
 
 
-def save_sample_check(images, labels, classes, output_dir, n=5):
+def load_as_uint8(path):
+    """Same geometry as load_and_preprocess, kept as uint8 for the .npy cache."""
+    img = cv2.imread(path)
+    if img is None:
+        return None
+    img = cv2.resize(img, (TARGET_W, TARGET_H), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return gray.reshape(TARGET_H, TARGET_W, 1)
+
+
+def label_from_filename(fn):
+    """Label is the filename up to the first underscore ({LABEL}_{gen}_{idx}.png)."""
+    return fn.split("_")[0]
+
+
+def save_sample_check(images, labels, lengths, output_dir, n=6):
     """Gate 1: save a few preprocessed images so glyphs can be eyeballed."""
     n = min(n, len(images))
-    fig, axes = plt.subplots(1, n, figsize=(4 * n, 2))
+    fig, axes = plt.subplots(n, 1, figsize=(7, 1.5 * n))
     if n == 1:
         axes = [axes]
-    for ax, img, lbl in zip(axes, images[:n], labels[:n]):
+    for ax, img, lbl, ln in zip(axes, images[:n], labels[:n], lengths[:n]):
         ax.imshow(img.squeeze(), cmap="gray")
-        ax.set_title("".join(classes[i] for i in lbl), fontsize=10)
+        text = "".join(CLASSES[i] for i in lbl[:ln])
+        ax.set_title(f"{text}  (len {ln})", fontsize=10)
         ax.axis("off")
     plt.suptitle("Preprocessed samples — glyphs should be clearly visible", fontsize=11)
     plt.tight_layout()
@@ -78,83 +114,88 @@ def prepare_dataset(dataset_dir, output_dir):
 
     filenames = sorted(f for f in os.listdir(dataset_dir) if f.endswith(".png"))
     print(f"Found {len(filenames)} PNG files in '{dataset_dir}'")
+    if not filenames:
+        raise RuntimeError(f"No PNGs in '{dataset_dir}'. Run Phase 1 first.")
 
-    images = []
-    label_texts = []
-    skipped = 0
+    n = len(filenames)
+    X = np.zeros((n, TARGET_H, TARGET_W, 1), dtype="uint8")
+    y = np.zeros((n, MAX_CHARS), dtype="int32")
+    lengths = np.zeros((n,), dtype="int32")
 
+    kept = 0
+    skipped_len = skipped_char = skipped_read = 0
     for fn in filenames:
-        label_text = fn.split("_")[0]
-        if len(label_text) != N_CHARS:
-            skipped += 1
+        text = label_from_filename(fn)
+
+        if not (1 <= len(text) <= MAX_CHARS):
+            skipped_len += 1
             continue
-        img = load_and_preprocess(os.path.join(dataset_dir, fn))
+        if any(c not in CHAR_TO_INDEX for c in text):
+            skipped_char += 1
+            continue
+
+        img = load_as_uint8(os.path.join(dataset_dir, fn))
         if img is None:
-            skipped += 1
+            skipped_read += 1
             continue
-        images.append(img)
-        label_texts.append(label_text)
 
-    print(f"Loaded: {len(images)} images  |  Skipped: {skipped}")
-    if not images:
-        raise RuntimeError(f"No usable images found in '{dataset_dir}'. Run Phase 1 first.")
+        X[kept] = img
+        # Padding stays 0; CTC slices each label to its true length, so the pad
+        # value is never read. Storing it explicitly keeps the array rectangular.
+        for j, c in enumerate(text):
+            y[kept, j] = CHAR_TO_INDEX[c]
+        lengths[kept] = len(text)
+        kept += 1
 
-    # Class ordering from all chars present. LabelEncoder sorts lexicographically
-    # -> digits 0-9 (indices 0-9) then letters A-Z (indices 10-35).
-    # CTC blank is index 36 (= num_classes), implicit and not stored here.
-    all_chars = sorted(set(c for lbl in label_texts for c in lbl))
-    encoder = LabelEncoder()
-    encoder.fit(all_chars)
-    num_classes = len(encoder.classes_)
+    X, y, lengths = X[:kept], y[:kept], lengths[:kept]
+    print(f"Loaded: {kept}  |  Skipped: length {skipped_len}, "
+          f"unknown char {skipped_char}, unreadable {skipped_read}")
+    if kept == 0:
+        raise RuntimeError(f"No usable images found in '{dataset_dir}'.")
 
+    # The alphabet is fixed in model_architecture.py, not derived from the data.
     classes_path = os.path.join(output_dir, "char_classes.json")
     with open(classes_path, "w") as f:
-        json.dump(encoder.classes_.tolist(), f)
-    print(f"Classes ({num_classes}): {encoder.classes_.tolist()}")
-    print(f"CTC blank token -> index {num_classes} (implicit)")
+        json.dump(CLASSES, f)
+    print(f"Classes ({NUM_CLASSES}): {CLASSES}")
+    print(f"CTC blank token -> index {BLANK_INDEX}")
     print(f"Saved class ordering -> '{classes_path}'")
 
-    X = np.array(images, dtype="float32")  # (N, 32, 200, 1)
-
-    # Integer label sequences (N, 4) — CTC consumes index sequences, not one-hot.
-    y = np.array(
-        [[encoder.transform([c])[0] for c in lbl] for lbl in label_texts],
-        dtype="int32",
-    )
+    lo, hi = int(lengths.min()), int(lengths.max())
+    dist = {int(v): int(c) for v, c in zip(*np.unique(lengths, return_counts=True))}
+    print(f"Label lengths: {lo}-{hi}   distribution: {dist}")
 
     # Gate 2: round-trip a few labels through encode->decode and assert match.
-    classes = encoder.classes_.tolist()
-    for k in range(min(5, len(y))):
-        decoded = "".join(classes[i] for i in y[k])
-        assert decoded == label_texts[k], (
-            f"Label round-trip mismatch at {k}: {decoded!r} != {label_texts[k]!r}"
-        )
+    for k in range(min(5, kept)):
+        decoded = "".join(CLASSES[i] for i in y[k][:lengths[k]])
+        original = label_from_filename(filenames[k])
+        assert decoded == original, f"Label round-trip mismatch at {k}: {decoded!r} != {original!r}"
     print("Gate 2 passed: label encode->decode round-trip matches.")
 
     idx_train, idx_val = train_test_split(
-        np.arange(len(X)), test_size=0.2, random_state=SEED
+        np.arange(kept), test_size=0.2, random_state=SEED
     )
 
-    X_train, X_val = X[idx_train], X[idx_val]
-    y_train, y_val = y[idx_train], y[idx_val]
+    np.save(os.path.join(output_dir, "X_train.npy"),   X[idx_train])
+    np.save(os.path.join(output_dir, "X_val.npy"),     X[idx_val])
+    np.save(os.path.join(output_dir, "y_train.npy"),   y[idx_train])
+    np.save(os.path.join(output_dir, "y_val.npy"),     y[idx_val])
+    np.save(os.path.join(output_dir, "len_train.npy"), lengths[idx_train])
+    np.save(os.path.join(output_dir, "len_val.npy"),   lengths[idx_val])
 
-    np.save(os.path.join(output_dir, "X_train.npy"), X_train)
-    np.save(os.path.join(output_dir, "X_val.npy"),   X_val)
-    np.save(os.path.join(output_dir, "y_train.npy"), y_train)
-    np.save(os.path.join(output_dir, "y_val.npy"),   y_val)
+    save_sample_check(X[idx_train], y[idx_train], lengths[idx_train], output_dir)
 
-    save_sample_check(X_train, y_train, classes, output_dir)
-
+    mb = (X.nbytes) / 1e6
     print(f"\nTrain: {len(idx_train)} samples  |  Val: {len(idx_val)} samples")
-    print(f"X_train: {X_train.shape}  |  X_val: {X_val.shape}")
-    print(f"y_train: {y_train.shape} (int32)  |  y_val: {y_val.shape}")
+    print(f"X: {X.shape} uint8 ({mb:.0f} MB total; float32 would be {mb*4:.0f} MB)")
+    print(f"y: {y.shape} int32   lengths: {lengths.shape} int32")
     print(f"\nAll arrays saved to '{output_dir}/'")
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Preprocess CAPTCHA images for CRNN+CTC.")
-    parser.add_argument("--input",  type=str, default="data/dataset",   help="Directory of raw CAPTCHA PNGs")
-    parser.add_argument("--output", type=str, default="data/processed", help="Output directory for .npy files")
+    parser.add_argument("--input",  type=str, default="data/dataset")
+    parser.add_argument("--output", type=str, default="data/processed")
     return parser.parse_args()
 
 

@@ -66,6 +66,25 @@ def random_text(rng, length=4):
     return "".join(rng.choice(CHARACTER_SET) for _ in range(length))
 
 
+# Pixels of canvas per character. 4 chars * 50 = 200, so a 4-character CAPTCHA
+# renders at exactly the original 200x80 and the OOD control stays comparable.
+PIXELS_PER_CHAR = IMAGE_WIDTH // 4
+
+
+def width_for(text):
+    """Canvas width for a label of this length.
+
+    A fixed 200px canvas fits four glyphs. At seven or eight the glyphs run off
+    the right edge and are silently clipped — the file still claims an 8-char
+    label while the image only shows five, which would train the model to
+    predict characters that are not there. (Caught by gate 1, the preprocessed
+    sample check.) Real CAPTCHA software widens the image with the code length;
+    so does this. Preprocessing resizes everything to 200x32 afterwards, so the
+    model input is unchanged either way.
+    """
+    return max(IMAGE_WIDTH, PIXELS_PER_CHAR * len(text))
+
+
 # --------------------------------------------------------------------------
 # 1. captcha_baseline — the control. Same call the training data used.
 # --------------------------------------------------------------------------
@@ -76,10 +95,17 @@ class CaptchaBaseline:
 
     def __init__(self):
         from captcha.image import ImageCaptcha
-        self._gen = ImageCaptcha(width=IMAGE_WIDTH, height=IMAGE_HEIGHT)
+        self._ImageCaptcha = ImageCaptcha
+        self._by_width = {}
+
+    def _gen_for(self, text):
+        w = width_for(text)
+        if w not in self._by_width:
+            self._by_width[w] = self._ImageCaptcha(width=w, height=IMAGE_HEIGHT)
+        return self._by_width[w]
 
     def render(self, text, path, rng):
-        self._gen.write(text, path)
+        self._gen_for(text).write(text, path)
 
 
 # --------------------------------------------------------------------------
@@ -95,13 +121,21 @@ class CaptchaFonts:
         fonts = available_fonts()
         if not fonts:
             raise RuntimeError("No system fonts found for captcha_fonts generator.")
-        self._gen = ImageCaptcha(
-            width=IMAGE_WIDTH, height=IMAGE_HEIGHT,
-            fonts=fonts, font_sizes=(42, 50, 56),
-        )
+        self._ImageCaptcha = ImageCaptcha
+        self._fonts = fonts
+        self._by_width = {}
+
+    def _gen_for(self, text):
+        w = width_for(text)
+        if w not in self._by_width:
+            self._by_width[w] = self._ImageCaptcha(
+                width=w, height=IMAGE_HEIGHT,
+                fonts=self._fonts, font_sizes=(42, 50, 56),
+            )
+        return self._by_width[w]
 
     def render(self, text, path, rng):
-        self._gen.write(text, path)
+        self._gen_for(text).write(text, path)
 
 
 # --------------------------------------------------------------------------
@@ -129,7 +163,7 @@ class SecurimageStyle:
 
     def render(self, text, path, rng):
         # Oversample horizontally, warp, then downsample: keeps the warp smooth.
-        w, h = IMAGE_WIDTH, IMAGE_HEIGHT
+        w, h = width_for(text), IMAGE_HEIGHT
         bg = (rng.randint(230, 255), rng.randint(230, 255), rng.randint(230, 255))
         img = Image.new("RGB", (w, h), bg)
 
@@ -217,7 +251,7 @@ class ClaptchaGen:
         from claptcha import Claptcha
         c = Claptcha(
             text, rng.choice(self._fonts),
-            (IMAGE_WIDTH, IMAGE_HEIGHT),
+            (width_for(text), IMAGE_HEIGHT),
             resample=Image.BICUBIC, noise=rng.uniform(0.25, 0.55),
         )
         c.write(path)

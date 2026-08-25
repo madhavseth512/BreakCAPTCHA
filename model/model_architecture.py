@@ -11,61 +11,109 @@ Why CRNN+CTC over the old multi-output CNN:
     tell character 1 from character 4 (val accuracy stuck near the 1/36 random
     baseline). The CRNN keeps the horizontal axis as a sequence: the CNN extracts
     glyph features column by column, the BiLSTM models left-right context, and
-    CTC aligns that sequence to the 4-character label without segmentation.
+    CTC aligns that sequence to the label without segmentation.
+
+Variable length:
+    CTC is length-agnostic by construction, so nothing here is pinned to a
+    single character count. MAX_CHARS bounds the label array and the decode; the
+    per-sample true length is carried alongside the labels and handed to the CTC
+    loss (see train.py). TIME_STEPS only has to be large enough for the longest
+    label, with room for the blanks CTC inserts between repeated characters.
+
+Normalization — why not BatchNorm, and why not GroupNorm:
+    BatchNorm keeps moving-average statistics that lag behind fast-moving
+    weights, so the inference path disagrees with the training path. That is
+    what made validation accuracy oscillate between ~97% and near-zero for the
+    first ~16 epochs of the original run.
+
+    GroupNorm would fix that, and was the obvious choice — but tfjs-layers does
+    not implement it. Keras trains and exports it happily and then the browser
+    fails with "Unknown layer: GroupNormalization", which would have bricked the
+    extension after a multi-hour run (verified: benchmark/tfjs_roundtrip.mjs).
+
+    LayerNormalization has the same property that matters here — no moving
+    averages, so training and inference behave identically — and tfjs-layers
+    does support it (round-trip max divergence 1.1e-8).
 
 Architecture (Functional API):
-    Conv(64)  -> BN -> ReLU -> MaxPool(2,2)   ->  16x100x64
-    Conv(128) -> BN -> ReLU -> MaxPool(2,2)   ->   8x50x128
-    Conv(256) -> BN -> ReLU -> MaxPool(2,1)   ->   4x50x256   (pool height only)
-    Conv(256) -> BN -> ReLU -> MaxPool(2,1)   ->   2x50x256   (preserve width=timesteps)
+    Conv(64)  -> Norm -> ReLU -> MaxPool(2,2)   ->  16x100x64
+    Conv(128) -> Norm -> ReLU -> MaxPool(2,2)   ->   8x50x128
+    Conv(256) -> Norm -> ReLU -> MaxPool(2,1)   ->   4x50x256   (pool height only)
+    Conv(256) -> Norm -> ReLU -> MaxPool(2,1)   ->   2x50x256   (preserve width)
     Permute (W,H,C) -> Reshape (T=50, 512)
     Dense(64, relu)
-    BiLSTM(128) -> BiLSTM(128)                ->  (50, 256)
-    Dense(NUM_CLASSES+1, softmax)             ->  (50, 37)
+    BiLSTM(128) -> BiLSTM(128)                  ->  (50, 256)
+    Dense(NUM_CLASSES+1, softmax)               ->  (50, 37)
 
 Time axis = image WIDTH (reading order), enforced by the Permute before reshape.
-TIME_STEPS (50) is asserted >= N_CHARS so CTC always has room to align.
 """
+
+import string
 
 from tensorflow.keras import Input, Model
 from tensorflow.keras.layers import (
-    Conv2D, BatchNormalization, Activation, MaxPooling2D,
+    Conv2D, BatchNormalization, LayerNormalization, Activation, MaxPooling2D,
     Permute, Reshape, Dense, Bidirectional, LSTM,
 )
 
 INPUT_SHAPE = (32, 200, 1)
-NUM_CLASSES = 36          # 0-9, A-Z
-N_CHARS = 4               # characters per CAPTCHA (label length)
-TIME_STEPS = 50           # width after pooling (200 -> 100 -> 50); the CTC time axis
+
+# Fixed alphabet, defined here and nowhere else. Deriving the class list from
+# whichever characters happened to appear in a dataset (the previous behaviour)
+# meant a rare character missing from a small run silently shifted every index,
+# desynchronising the model from the extension's char_classes.json.
+CHARACTER_SET = string.digits + string.ascii_uppercase  # '0'-'9', 'A'-'Z'
+CLASSES = list(CHARACTER_SET)
+NUM_CLASSES = len(CLASSES)   # 36
+BLANK_INDEX = NUM_CLASSES    # CTC blank sits just past the real classes
+
+MIN_CHARS = 4                # shortest label the pipeline supports
+MAX_CHARS = 8                # longest; bounds the label array and the decode
+TIME_STEPS = 50              # width after pooling (200 -> 100 -> 50)
 RNN_UNITS = 128
 
-# CTC requires at least one timestep per label character (more, to allow blanks).
-assert TIME_STEPS >= N_CHARS, (
-    f"TIME_STEPS ({TIME_STEPS}) must be >= N_CHARS ({N_CHARS}) for CTC alignment. "
+# CTC must emit a blank between repeated characters, so the worst case for a
+# length-L label is 2L-1 timesteps. Checking that bound rather than just T >= L
+# means a future width-pooling change cannot quietly make long labels
+# unalignable while still passing the assertion.
+assert TIME_STEPS >= 2 * MAX_CHARS - 1, (
+    f"TIME_STEPS ({TIME_STEPS}) must be >= 2*MAX_CHARS-1 ({2 * MAX_CHARS - 1}) so CTC "
+    f"can align a label of {MAX_CHARS} characters with blanks between repeats. "
     f"If you change the width-pooling, update TIME_STEPS to match."
 )
 
 
-def _conv_block(x, filters, pool):
+def _norm_layer(kind):
+    if kind == "layer":
+        return LayerNormalization()
+    if kind == "batch":
+        return BatchNormalization()
+    raise ValueError(f"Unknown norm {kind!r}; expected 'layer' or 'batch'.")
+
+
+def _conv_block(x, filters, pool, norm):
     x = Conv2D(filters, (3, 3), padding="same")(x)
-    x = BatchNormalization()(x)
+    x = _norm_layer(norm)(x)
     x = Activation("relu")(x)
     x = MaxPooling2D(pool)(x)
     return x
 
 
-def build_model():
+def build_model(norm="layer"):
     """Return the uncompiled CRNN. Output is the per-timestep softmax sequence.
 
     This is the *inference* graph (image -> softmax). train.py wraps it with a
     CTC endpoint layer for training; evaluate.py decodes its output directly.
+
+    norm: 'layer' (default) or 'batch'. Kept switchable so the two can be
+          compared on equal footing rather than swapped on faith.
     """
     inputs = Input(shape=INPUT_SHAPE, name="image")
 
-    x = _conv_block(inputs, 64,  (2, 2))   # -> 16x100x64
-    x = _conv_block(x,      128, (2, 2))   # ->  8x50x128
-    x = _conv_block(x,      256, (2, 1))   # ->  4x50x256  (height only)
-    x = _conv_block(x,      256, (2, 1))   # ->  2x50x256  (height only)
+    x = _conv_block(inputs, 64,  (2, 2), norm)   # -> 16x100x64
+    x = _conv_block(x,      128, (2, 2), norm)   # ->  8x50x128
+    x = _conv_block(x,      256, (2, 1), norm)   # ->  4x50x256  (height only)
+    x = _conv_block(x,      256, (2, 1), norm)   # ->  2x50x256  (height only)
 
     # Make WIDTH the time axis: (H, W, C) -> (W, H, C) -> (W, H*C)
     x = Permute((2, 1, 3))(x)              # -> (50, 2, 256)

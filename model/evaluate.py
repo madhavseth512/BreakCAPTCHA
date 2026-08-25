@@ -3,48 +3,51 @@ Evaluation script for the CRNN + CTC CAPTCHA model.
 
 Loads the saved inference model (image -> softmax sequence), greedy-CTC-decodes
 the validation set, and reports:
-    - Per-position accuracy (char1 .. char4)
-    - Full CAPTCHA accuracy (all 4 chars correct)
-    - Per-class classification report (sklearn, all positions combined)
+    - Exact-match accuracy and character error rate (CER)
+    - Accuracy broken down by label length
+    - Length-prediction error rate
+    - Per-class report over aligned characters
     - Top-10 most confused character pairs
     - 20 random sample predictions (console + prediction_samples.png)
 
+Per-position accuracy is gone: with variable-length labels, "position 3" is not
+comparable across samples, and a length mismatch makes positional alignment
+arbitrary. CER replaces it — it degrades gracefully where exact match saturates.
+
 Usage:
     python -m model.evaluate
-    python -m model.evaluate --model model/saved_model/captcha_model.h5 --data data/processed
+    python -m model.evaluate --model model/saved_model/captcha_model.h5
 """
 
 import os
+import sys
 import json
 import argparse
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 import tensorflow as tf
 import tensorflow.keras.backend as K
 from sklearn.metrics import classification_report, confusion_matrix
 
-N_CHARS = 4
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from model.train import levenshtein, texts_from_labels  # noqa: E402
 
 
-def greedy_decode(model, X, batch_size=64):
-    """Inference + greedy CTC decode -> integer sequences padded to N_CHARS with -1."""
+def greedy_decode(model, X, classes, batch_size=64):
     softmax = model.predict(X, batch_size=batch_size, verbose=1)
-    time_steps = softmax.shape[1]
-    input_length = np.full((softmax.shape[0],), time_steps)
+    input_length = np.full((softmax.shape[0],), softmax.shape[1])
     decoded, _ = K.ctc_decode(softmax, input_length=input_length, greedy=True)
-    seq = K.get_value(decoded[0])  # (N, max_len), -1 padded
-
-    fixed = np.full((len(X), N_CHARS), -1, dtype="int64")
-    width = min(seq.shape[1], N_CHARS)
-    fixed[:, :width] = seq[:, :width]
-    return fixed
+    seq = K.get_value(decoded[0])
+    return ["".join(classes[i] for i in row if 0 <= i < len(classes)) for row in seq]
 
 
 def evaluate(model_path, data_dir):
     print(f"Loading model from '{model_path}'...")
-    model = tf.keras.models.load_model(model_path)
+    model = tf.keras.models.load_model(model_path, compile=False)
 
     classes_path = os.path.join(os.path.dirname(model_path), "char_classes.json")
     with open(classes_path) as f:
@@ -53,75 +56,82 @@ def evaluate(model_path, data_dir):
 
     print("\nLoading validation data...")
     X_val = np.load(os.path.join(data_dir, "X_val.npy"))
-    y_val = np.load(os.path.join(data_dir, "y_val.npy"))  # (N, 4) int
-    print(f"  X_val: {X_val.shape}")
+    y_val = np.load(os.path.join(data_dir, "y_val.npy"))
+    len_val = np.load(os.path.join(data_dir, "len_val.npy"))
+    if X_val.dtype == np.uint8:
+        X_val = X_val.astype("float32") / 255.0
+    truths = texts_from_labels(y_val, len_val)
+    print(f"  X_val: {X_val.shape}   lengths {len_val.min()}-{len_val.max()}")
 
     print("\nRunning inference + CTC decode...")
-    pred = greedy_decode(model, X_val)  # (N, 4), -1 = no/short prediction
+    preds = greedy_decode(model, X_val, classes)
 
-    # --- Per-position accuracy ---
-    print("\n--- Per-position accuracy ---")
-    for i in range(N_CHARS):
-        acc = np.mean(pred[:, i] == y_val[:, i])
-        print(f"  char{i+1}: {acc:.4f}  ({acc*100:.2f}%)")
+    n = len(truths)
+    exact = sum(p == t for p, t in zip(preds, truths)) / n
+    edits = sum(levenshtein(p, t) for p, t in zip(preds, truths))
+    ref = sum(len(t) for t in truths)
+    cer = edits / ref
+    len_err = sum(len(p) != len(t) for p, t in zip(preds, truths)) / n
 
-    # --- Full CAPTCHA accuracy ---
-    all_correct = np.all(pred == y_val, axis=1)
-    captcha_acc = all_correct.mean()
-    print(f"\nFull CAPTCHA accuracy: {captcha_acc:.4f}  ({captcha_acc*100:.2f}%)")
-    print(f"  ({all_correct.sum()}/{len(all_correct)} fully correct)")
+    print(f"\nExact-match accuracy: {exact:.4f}  ({exact*100:.2f}%)")
+    print(f"  ({sum(p == t for p, t in zip(preds, truths))}/{n} fully correct)")
+    print(f"Character error rate: {cer:.4f}")
+    print(f"Length mispredicted:  {len_err*100:.2f}%")
 
-    # --- Per-class report (positions combined; drop -1 'no prediction' slots) ---
-    true_flat = y_val.reshape(-1)
-    pred_flat = pred.reshape(-1)
-    valid = pred_flat >= 0
-    dropped = (~valid).sum()
-    if dropped:
-        print(f"\nNote: {dropped} position(s) decoded to fewer than {N_CHARS} chars "
-              f"(counted as wrong above, excluded from the per-class report).")
-    print("\n--- Per-class classification report (all positions combined) ---")
-    print(classification_report(
-        true_flat[valid], pred_flat[valid],
-        labels=list(range(len(classes))), target_names=classes, zero_division=0,
-    ))
+    # --- Accuracy by label length ---
+    print("\n--- Accuracy by label length ---")
+    print(f"  {'len':>4} {'n':>7} {'exact':>9} {'CER':>8}")
+    for L in sorted(set(len(t) for t in truths)):
+        idx = [i for i, t in enumerate(truths) if len(t) == L]
+        e = sum(preds[i] == truths[i] for i in idx) / len(idx)
+        ed = sum(levenshtein(preds[i], truths[i]) for i in idx)
+        rf = sum(len(truths[i]) for i in idx)
+        print(f"  {L:>4} {len(idx):>7} {e*100:>8.2f}% {ed/rf:>8.3f}")
 
-    # --- Top-10 most confused character pairs ---
-    cm = confusion_matrix(true_flat[valid], pred_flat[valid], labels=list(range(len(classes))))
-    np.fill_diagonal(cm, 0)
-    top_idx = np.argsort(cm.flatten())[::-1][:10]
-    print("--- Top-10 most confused character pairs ---")
-    for idx in top_idx:
-        r, c = divmod(idx, len(classes))
-        if cm[r, c] > 0:
-            print(f"  True '{classes[r]}' -> Predicted '{classes[c]}': {cm[r, c]} times")
+    # --- Per-class report over aligned characters only ---
+    true_chars, pred_chars = [], []
+    for p, t in zip(preds, truths):
+        if len(p) == len(t):
+            true_chars.extend(t)
+            pred_chars.extend(p)
+    if true_chars:
+        c2i = {c: i for i, c in enumerate(classes)}
+        ti = [c2i[c] for c in true_chars]
+        pi = [c2i[c] for c in pred_chars if c in c2i]
+        cov = len(true_chars) / ref
+        print(f"\n--- Per-class report (length-matched pairs only, "
+              f"{cov*100:.1f}% of characters) ---")
+        print(classification_report(ti, pi, labels=list(range(len(classes))),
+                                    target_names=classes, zero_division=0))
 
-    # --- 20 random sample predictions ---
+        cm = confusion_matrix(ti, pi, labels=list(range(len(classes))))
+        np.fill_diagonal(cm, 0)
+        print("--- Top-10 most confused character pairs ---")
+        for idx in np.argsort(cm.flatten())[::-1][:10]:
+            r, c = divmod(idx, len(classes))
+            if cm[r, c] > 0:
+                print(f"  True '{classes[r]}' -> Predicted '{classes[c]}': {cm[r, c]} times")
+
+    # --- Samples ---
     rng = np.random.default_rng(seed=0)
-    sample_idx = rng.choice(len(X_val), size=min(20, len(X_val)), replace=False)
+    sample_idx = rng.choice(n, size=min(20, n), replace=False)
     print("\n--- 20 random sample predictions ---")
-    print(f"  {'Actual':<8} {'Predicted':<10} Result")
-    print("  " + "-" * 30)
-    for idx in sample_idx:
-        actual    = _to_text(y_val[idx], classes)
-        predicted = _to_text(pred[idx], classes)
-        marker    = "OK" if actual == predicted else "X"
-        print(f"  {actual:<8} {predicted:<10} {marker}")
+    print(f"  {'Actual':<10} {'Predicted':<12} Result")
+    print("  " + "-" * 34)
+    for i in sample_idx:
+        mark = "OK" if preds[i] == truths[i] else "X"
+        print(f"  {truths[i]:<10} {preds[i] or '(empty)':<12} {mark}")
 
-    _save_prediction_samples(X_val, y_val, pred, classes, sample_idx, os.path.dirname(model_path))
+    _save_prediction_samples(X_val, truths, preds, sample_idx, os.path.dirname(model_path))
 
 
-def _to_text(seq, classes):
-    return "".join(classes[i] if 0 <= i < len(classes) else "_" for i in seq)
-
-
-def _save_prediction_samples(X_val, y_val, pred, classes, sample_idx, output_dir):
-    fig, axes = plt.subplots(4, 5, figsize=(20, 12))
+def _save_prediction_samples(X_val, truths, preds, sample_idx, output_dir):
+    fig, axes = plt.subplots(5, 4, figsize=(20, 12))
     for ax, idx in zip(axes.flat, sample_idx):
         ax.imshow(X_val[idx].squeeze(), cmap="gray")
-        actual    = _to_text(y_val[idx], classes)
-        predicted = _to_text(pred[idx], classes)
-        color = "green" if actual == predicted else "red"
-        ax.set_title(f"A: {actual}\nP: {predicted}", color=color, fontsize=9)
+        ok = preds[idx] == truths[idx]
+        ax.set_title(f"A: {truths[idx]}\nP: {preds[idx] or '(empty)'}",
+                     color="green" if ok else "red", fontsize=9)
         ax.axis("off")
     plt.suptitle("Actual (A) vs Predicted (P) — green = correct, red = wrong", fontsize=12)
     plt.tight_layout()

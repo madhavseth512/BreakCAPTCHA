@@ -71,8 +71,11 @@ async function main() {
         for (let k = 0; k < length; k++) {
             text += CHARSET[Math.floor(rand() * CHARSET.length)];
         }
+        // Width scales with length for the same reason the Python generators do:
+        // a fixed 200px canvas clips labels longer than four characters.
+        const width = Math.max(WIDTH, (WIDTH / 4) * text.length);
         const svg = svgCaptcha(text, {
-            width: WIDTH,
+            width,
             height: HEIGHT,
             noise: 1 + Math.floor(rand() * 3),
             color: true,
@@ -94,9 +97,11 @@ async function main() {
         for (const { text, svg, index } of items) {
             // One SVG per navigation keeps each screenshot exactly WIDTH x HEIGHT
             // with no layout bleed between samples.
+            const width = Math.max(WIDTH, (WIDTH / 4) * text.length);
+            await page.setViewport({ width, height: HEIGHT, deviceScaleFactor: 1 });
             await page.setContent(
                 `<!doctype html><style>
-                   html,body{margin:0;padding:0;width:${WIDTH}px;height:${HEIGHT}px;
+                   html,body{margin:0;padding:0;width:${width}px;height:${HEIGHT}px;
                              overflow:hidden;background:#fff}
                    svg{display:block}
                  </style>${svg}`,

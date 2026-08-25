@@ -1,52 +1,125 @@
 """
 Synthetic CAPTCHA data generator.
 
-Generates labeled 4-character CAPTCHA images using the `captcha` library.
-Labels are embedded in filenames: {LABEL}_{INDEX:05d}.png
+Generates labeled CAPTCHA images. Labels are embedded in filenames:
+    {LABEL}_{GENERATOR}_{INDEX:06d}.png
+
+Two things changed here after the cross-generator benchmark showed the model had
+learned one font rather than character shapes (see benchmark/results/):
+
+1. Multiple renderers, not one.
+   Training on a single generator produced 95.67% on that generator and 0-28%
+   on every other one. The generator registry in benchmark/generators.py is
+   shared between training and evaluation so both draw from the same catalogue.
+
+2. Variable length.
+   Length is sampled per image in [--min-len, --max-len]. CTC handles this
+   natively; only the surrounding bookkeeping needed to stop assuming 4.
+
+HELD-OUT GENERATOR
+    --holdout defaults to svg_captcha, which is therefore never generated for
+    training. It is the honest out-of-distribution test: a renderer the model
+    has provably never seen. Training on every available generator would leave
+    nothing to measure generalization with, and the resulting number would mean
+    exactly as little as the original 97% did.
 
 Usage:
     python -m data.generate_captchas
-    python -m data.generate_captchas --count 5000 --seed 7 --output data/dataset
+    python -m data.generate_captchas --count 60000 --min-len 4 --max-len 8
+    python -m data.generate_captchas --generators captcha_baseline --count 5000
 """
 
 import os
+import sys
 import random
-import string
+import zlib
+import shutil
 import argparse
-from captcha.image import ImageCaptcha
 
-CHARACTER_SET = string.ascii_uppercase + string.digits  # A-Z + 0-9, 36 classes
-CAPTCHA_LENGTH = 4
-IMAGE_WIDTH = 200
-IMAGE_HEIGHT = 80
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from benchmark.generators import (  # noqa: E402
+    build_generator, random_text, PY_GENERATOR_NAMES, GENERATOR_DESCRIPTIONS,
+)
+from model.model_architecture import MIN_CHARS, MAX_CHARS  # noqa: E402
+
+DEFAULT_HOLDOUT = "svg_captcha"
 
 
-def generate_dataset(count: int, seed: int, output_dir: str) -> None:
+def generate_dataset(count, seed, output_dir, generators, min_len, max_len, fresh):
+    if fresh and os.path.exists(output_dir):
+        shutil.rmtree(output_dir)
     os.makedirs(output_dir, exist_ok=True)
-    random.seed(seed)
 
-    generator = ImageCaptcha(width=IMAGE_WIDTH, height=IMAGE_HEIGHT)
+    per_gen = count // len(generators)
+    print(f"Generating {count} images across {len(generators)} generator(s) "
+          f"(~{per_gen} each), lengths {min_len}-{max_len}")
 
-    for i in range(count):
-        text = "".join(random.choices(CHARACTER_SET, k=CAPTCHA_LENGTH))
-        filename = f"{text}_{i:05d}.png"
-        filepath = os.path.join(output_dir, filename)
-        generator.write(text, filepath)
+    index = 0
+    for name in generators:
+        print(f"\n[{name}] {GENERATOR_DESCRIPTIONS.get(name, '')}")
+        gen = build_generator(name)
+        # crc32, not hash(): Python randomises string hashing per process, which
+        # would make the dataset irreproducible from the seed.
+        rng = random.Random(seed + zlib.crc32(name.encode()) % 10_000)
 
-        if (i + 1) % 500 == 0:
-            print(f"Generated {i + 1}/{count}...")
+        # The last generator absorbs the remainder so the total is exact.
+        n = per_gen if name != generators[-1] else count - index
 
-    print(f"\nDone. {count} images saved to '{output_dir}'.")
+        for _ in range(n):
+            length = rng.randint(min_len, max_len)
+            text = random_text(rng, length)
+            path = os.path.join(output_dir, f"{text}_{name}_{index:06d}.png")
+            gen.render(text, path, rng)
+            index += 1
+            if index % 2000 == 0:
+                print(f"  {index}/{count}...")
+
+    print(f"\nDone. {index} images saved to '{output_dir}'.")
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Generate synthetic CAPTCHA images.")
-    parser.add_argument("--count", type=int, default=10_000, help="Number of images to generate")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
-    parser.add_argument("--output", type=str, default="data/dataset", help="Output directory")
-    return parser.parse_args()
+def parse_args():
+    p = argparse.ArgumentParser(description="Generate synthetic CAPTCHA images.")
+    p.add_argument("--count", type=int, default=60_000, help="Total images across all generators")
+    p.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
+    p.add_argument("--output", type=str, default="data/dataset", help="Output directory")
+    p.add_argument("--min-len", type=int, default=MIN_CHARS, dest="min_len")
+    p.add_argument("--max-len", type=int, default=MAX_CHARS, dest="max_len")
+    p.add_argument("--generators", type=str, default="",
+                   help=f"Comma-separated subset of {PY_GENERATOR_NAMES}. "
+                        f"Default: all except --holdout.")
+    p.add_argument("--holdout", type=str, default=DEFAULT_HOLDOUT,
+                   help="Generator reserved for OOD evaluation, never trained on.")
+    p.add_argument("--keep", action="store_true",
+                   help="Add to an existing dataset dir instead of clearing it.")
+    return p.parse_args()
 
 
 if __name__ == "__main__":
     args = parse_args()
-    generate_dataset(count=args.count, seed=args.seed, output_dir=args.output)
+
+    if args.generators:
+        gens = [g.strip() for g in args.generators.split(",") if g.strip()]
+    else:
+        gens = [g for g in PY_GENERATOR_NAMES if g != args.holdout]
+
+    unknown = [g for g in gens if g not in PY_GENERATOR_NAMES]
+    if unknown:
+        print(f"ERROR: unknown generator(s) {unknown}. Known: {PY_GENERATOR_NAMES}")
+        sys.exit(1)
+    if not gens:
+        print("ERROR: no generators selected.")
+        sys.exit(1)
+    if not (1 <= args.min_len <= args.max_len <= MAX_CHARS):
+        print(f"ERROR: need 1 <= min-len <= max-len <= {MAX_CHARS} "
+              f"(MAX_CHARS in model_architecture.py); got {args.min_len}-{args.max_len}")
+        sys.exit(1)
+
+    print(f"Training generators: {gens}")
+    print(f"Held out for OOD evaluation (never trained on): {args.holdout}")
+
+    generate_dataset(
+        count=args.count, seed=args.seed, output_dir=args.output,
+        generators=gens, min_len=args.min_len, max_len=args.max_len,
+        fresh=not args.keep,
+    )
