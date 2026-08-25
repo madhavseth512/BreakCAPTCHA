@@ -422,6 +422,22 @@ python extension/generate_icons.py
 python test_page/generate_test_captchas.py
 ```
 
+**Or just build the package:**
+
+```bash
+python -m export.build_extension
+```
+
+Verifies the converted model, downloads the three CPU-only TF.js bundles,
+generates icons if needed, and writes `dist/extension/` plus `dist/extension.zip`.
+It deliberately excludes any stale monolithic `tf.min.js` from `lib/` — that
+bundle carries the WebGL backend, which MV3's CSP blocks, and shipping it
+alongside the CPU bundles would only invite loading the wrong one.
+
+`dist/extension.zip` is what should be attached to a GitHub release: the model
+weights are gitignored, so without a release artifact a fresh clone cannot solve
+anything until the whole pipeline has been re-run.
+
 **Load the extension in Chrome:**
 
 1. Open `chrome://extensions`
