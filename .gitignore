@@ -13,3 +13,10 @@ __pycache__/
 deprecated/
 test_page/captchas/
 test_page/captchas.json
+
+# Benchmark: generated image sets and npm deps are reproducible from seed,
+# so only the harness and the results table are tracked.
+benchmark/sets/
+benchmark/node_modules/
+benchmark/_smoke/
+benchmark/package-lock.json
