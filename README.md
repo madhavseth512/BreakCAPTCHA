@@ -8,7 +8,9 @@ A CNN-based CAPTCHA solver that generates synthetic training data, preprocesses 
 
 BreakCAPTCHA targets standard 4-character alphanumeric CAPTCHAs (A–Z, 0–9). It treats CAPTCHA solving as a sequence recognition problem: the full image is fed to a CRNN (convolutional layers followed by bidirectional LSTMs) and trained end-to-end with CTC loss, which aligns the model's per-column output to the 4-character label without any explicit segmentation. The trained model is exported to TensorFlow.js and bundled inside a Chrome extension that auto-detects and solves CAPTCHAs on any webpage.
 
-On a held-out set of 10,000 synthetic CAPTCHAs, the model reaches **97.05% full-string accuracy** and **99.18% per-character accuracy** (see [Results](#results)).
+On a held-out set of 10,000 synthetic CAPTCHAs from its own generator, the model reaches **97.05% full-string accuracy** and **99.18% per-character accuracy** (see [Results](#results)).
+
+That number describes one renderer. Measured against CAPTCHAs from *other* renderers it collapses — changing only the font costs two thirds of the accuracy (see [Generalization](#generalization)). Closing that gap, and building the measurement infrastructure that exposed it, is most of what this project now is.
 
 ![Extension Demo](assets/Working%20Ext%20SS.png)
 
@@ -17,11 +19,11 @@ On a held-out set of 10,000 synthetic CAPTCHAs, the model reaches **97.05% full-
 ## Architecture
 
 ```
-Raw CAPTCHA image (200x80 px)
+Raw CAPTCHA image  (200x80 for 4 chars; width scales at 50px/char up to 8)
         │
         ▼
 [ Preprocessing ]
-  Resize to 32x200 → Grayscale → Normalize to [0,1]
+  Resize to 32x200 → Grayscale → uint8 cache → /255 in the tf.data pipeline
   (no thresholding — the network sees the full grayscale image)
         │
         ▼ (1 image, 32x200x1)
@@ -30,11 +32,15 @@ Raw CAPTCHA image (200x80 px)
   → Reshape to 50 timesteps × 512 features
   → BiLSTM(128) → BiLSTM(128)
   → Dense(37, softmax)   (36 classes + 1 CTC blank)
-  → Greedy CTC decode
+  → Greedy CTC decode  (variable length, 4-8 characters)
         │
         ▼
 [ Predicted text ] → Auto-filled into CAPTCHA input field
 ```
+
+The label length is **not** fixed. CTC is length-agnostic by construction; the
+per-sample true length is passed to the loss, and the decode returns whatever
+length falls out. `MIN_CHARS` / `MAX_CHARS` live in `model_architecture.py`.
 
 ---
 
@@ -53,6 +59,17 @@ BreakCAPTCHA/
 │   └── evaluate.py               # Evaluation and metrics
 ├── export/
 │   └── convert_to_tfjs.py        # Phase 5: Keras → TF.js conversion
+├── benchmark/                    # Measurement suite - see benchmark/README.md
+│   ├── generators.py             # Renderer registry, shared by training and eval
+│   ├── build_sets.py             # Render labelled sets per generator
+│   ├── evaluate_ood.py           # Cross-generator accuracy / CER
+│   ├── render_svg_captcha.mjs    # svg-captcha (npm) via headless Chrome
+│   ├── build_pages.py            # Detection corpus: 8 realistic pages
+│   ├── test_detection.mjs        # Detector precision/recall in headless Chrome
+│   ├── parity_check.mjs          # Canvas-path pixels, as the extension sees them
+│   ├── parity_report.py          # Python-vs-canvas pixel + decode agreement
+│   ├── tfjs_roundtrip.mjs        # Will tfjs-layers actually load this model?
+│   └── results/                  # Generated tables (tracked)
 ├── extension/
 │   ├── manifest.json             # Chrome Manifest V3
 │   ├── detector.js               # Layered CAPTCHA detection + input association
@@ -72,7 +89,7 @@ BreakCAPTCHA/
 
 ## Results
 
-Trained on 40,000 synthetic CAPTCHAs and evaluated on a held-out 10,000-image validation set.
+**In-distribution.** Trained on 40,000 synthetic CAPTCHAs from `captcha.ImageCaptcha` and evaluated on a held-out 10,000-image validation set *from the same generator*. See [Generalization](#generalization) for what happens on any other renderer.
 
 | Metric | Value |
 |---|---|
@@ -110,6 +127,74 @@ The `0`↔`O` pair alone accounts for **~60% of all character-level mistakes**. 
 ![Sample predictions](assets/prediction_samples.png)
 
 *Actual (A) vs Predicted (P) — green = correct, red = wrong. The wrong example is a `0`→`O` substitution, consistent with the error analysis above.*
+
+---
+
+## Generalization
+
+The 97% above is an **in-distribution** number: training and validation came
+from the same renderer, so it could not distinguish *reads CAPTCHAs* from
+*memorised one library's font*. [`benchmark/`](benchmark/README.md) exists to
+answer that, and the answer for the original single-generator model was stark.
+
+### Cross-generator accuracy — the original model
+
+300 images per renderer, no retraining, model exactly as shipped:
+
+| Generator | Exact | Per-char | CER | Len-err |
+|---|---:|---:|---:|---:|
+| `captcha_baseline` — *the control* | **95.67%** | 99.00% | 0.011 | 0.3% |
+| `captcha_fonts` — *typeface only* | **28.67%** | 72.96% | 0.289 | 6.0% |
+| `securimage_style` | **0.33%** | 22.55% | 0.794 | 18.3% |
+| `claptcha` | **0.00%** | 16.13% | 0.852 | 32.3% |
+| `svg_captcha` | **0.00%** | 0.00% | 0.969 | 96.0% |
+
+The control reproduces the reported accuracy (95.67% on 300 samples is
+consistent with 97.05% on 10,000), which validates the harness — the collapse in
+the other rows is the model, not the measurement.
+
+Two things stand out. **Changing only the font**, with the renderer, image size
+and every parameter held fixed, costs two thirds of the accuracy. And on
+`svg_captcha` the model returns two characters for a four-character image 96% of
+the time — it has not misread the glyphs, it has stopped segmenting them at all.
+CER is reported alongside exact match precisely because exact match saturates at
+zero here and stops carrying information.
+
+The conclusion is uncomfortable but clear: **the model learned that font, not
+character shapes.** That finding is what motivated multi-generator training,
+augmentation and variable-length support.
+
+> Frozen as [`ood_results_baseline.md`](benchmark/results/ood_results_baseline.md)
+> so the retrained model has a like-for-like comparison.
+
+### Detection accuracy
+
+The model is only half the job — the extension has to find the CAPTCHA and the
+right input box on a page it has never seen. Eight pages reproducing real
+deployments, asserting both the correct `<img>` **and** the correct `<input>`:
+
+**8/8 pages correct — precision 100%, recall 100%, 0 false positives.**
+
+That number means something only because the corpus was verified to fail: run
+against the pre-fix detector, two pages break — it fills django-simple-captcha's
+*hidden* `captcha_0` key field, and a checkout form's `zipcode` box. Details in
+[`detection_results.md`](benchmark/results/detection_results.md).
+
+### Preprocessing parity
+
+Python resizes with `cv2.INTER_AREA`; the extension's canvas uses a
+bilinear-style filter. Measured over 200 images:
+
+| Measure | Value |
+|---|---:|
+| mean pixel difference | 1.14 / 255 |
+| identical decodes | **98.50%** |
+| accuracy, Python path | 96.00% |
+| accuracy, canvas path | 95.50% |
+
+Half a point, and all three disagreements are `0`↔`O` — in one of them the
+canvas path was the *correct* one. The skew is real, small, and not worth
+diverging the two paths to fix. Recorded so it is known rather than assumed.
 
 ---
 
@@ -332,16 +417,19 @@ The extension runs fully client-side with no CDN requests at runtime, and works 
 
 ## Validation Gates
 
-CTC models fail *silently*: a wiring bug (mis-encoded labels, wrong blank-token index, a transposed time axis, or a mismatched decode) doesn't crash — it just trains to garbage that looks like a "bad model." Earlier iterations of this project burned several full training runs on exactly this. To prevent that, the pipeline is instrumented with four cheap gates that must pass **before** any expensive training run. Each isolates a different failure class and runs in seconds to minutes.
+CTC models fail *silently*: a wiring bug (mis-encoded labels, wrong blank-token index, a transposed time axis, or a mismatched decode) doesn't crash — it just trains to garbage that looks like a "bad model." Earlier iterations of this project burned several full training runs on exactly this. To prevent that, the pipeline is instrumented with cheap gates that must pass **before** any expensive training run. Each isolates a different failure class and runs in seconds to minutes.
+
+Every one of these has now caught a real bug at least once — see [Challenges & Debugging](#challenges--debugging).
 
 | Gate | What it checks | How to run | Utility it serves |
 |---|---|---|---|
-| **1 — Visual** | Preprocessed glyphs are still legible (grayscale preserved, not destroyed) | inspect `data/processed/sample_check.png` after `python -m preprocessing.preprocess` | Catches preprocessing that silently destroys the signal (e.g. over-aggressive thresholding). No model can recover from ruined input. |
+| **1 — Visual** | Preprocessed glyphs are legible **and complete** | inspect `data/processed/sample_check.png` after `python -m preprocessing.preprocess` | Catches preprocessing that silently destroys the signal. It also caught glyph *clipping*: at 7–8 characters the labels overflowed the fixed-width canvas, so files claimed 8 characters while the image showed 5. Nothing crashes; the model just learns to hallucinate. |
 | **2 — Label round-trip** | `char → index → char` encoding is loss-less and aligned with filenames | automatic assert during `python -m preprocessing.preprocess` | Catches off-by-one / blank-token / class-ordering bugs in the label mapping — the most common cause of a model that "won't learn." |
-| **3 — Build-time shape** | The CNN produces `TIME_STEPS` (50) ≥ label length (4), and the realized time axis matches | automatic assert in `build_model()` | Guarantees CTC always has room to align the sequence; fails loudly if a future architecture change over-pools the width. |
+| **3 — Build-time shape** | `TIME_STEPS` (50) ≥ **2·MAX_CHARS − 1**, and the realized time axis matches | automatic assert in `build_model()` | Guarantees CTC has room to align the sequence. The bound is 2L−1, not L, because CTC must emit a blank *between repeated characters* — a plain `T ≥ L` check passes while labels with repeats are unalignable. |
 | **4 — Overfit 100** | The full pipeline can memorize 100 samples to ~100% accuracy | `python -m model.train --overfit 100` | The decisive end-to-end proof. If the model can't memorize 100 images, the loss/decode wiring is broken — fix that before spending a real run. This is the gate that catches what static checks can't. |
+| **5 — TF.js round-trip** | `tfjs-layers` can actually *load* the architecture, and matches Keras numerically | `node benchmark/tfjs_roundtrip.mjs <dir>` | Training a model the browser cannot load wastes the entire run, and the failure only appears at load time. This gate is what caught `GroupNormalization`. Run it after any architecture change. |
 
-> **Workflow:** run gates 1–3 (free, part of preprocessing/build), then gate 4. Only launch the full training run after gate 4 prints `GATE 4 PASSED`. The silent bugs these gates caught are walked through in [Challenges & Debugging](#challenges--debugging).
+> **Workflow:** run gates 1–3 (free, part of preprocessing/build), then gate 4, and gate 5 whenever the architecture changed. Only launch the full training run after gate 4 prints `GATE 4 PASSED`. The silent bugs these gates caught are walked through in [Challenges & Debugging](#challenges--debugging).
 
 ---
 
@@ -357,29 +445,53 @@ Reaching 97% took several dead ends. The diagnoses — not just the final archit
 
 **4. Validation oscillation during the full run.** For the first ~16 epochs, validation accuracy swung between ~97% and near-zero while training loss fell smoothly. This is a BatchNorm train/inference mismatch — fast-moving weights outran BatchNorm's moving-average statistics, so the inference path was unstable. It self-corrected as `ReduceLROnPlateau` shrank the learning rate (2e-3 → 1e-3 → 5e-4) and the statistics caught up; validation locked in at ~97% from epoch 17.
 
+**5. The 97% did not transfer — at all.** Building a cross-generator benchmark (see [Generalization](#generalization)) showed the model had learned *one font*, not character shapes. Changing only the typeface, same renderer, dropped full-string accuracy from 95.67% to 28.67%; every genuinely different renderer scored at or near zero. On `svg_captcha` the model emitted two characters for eight-character images 96% of the time — it had stopped segmenting glyphs rather than misreading them. → Retrained on four renderers with augmentation and variable length.
+
+**6. GroupNorm would have bricked the extension.** Replacing BatchNorm with GroupNorm was this project's top future-work item, and it is not possible: `tfjs-layers` does not implement the layer. Keras trains it, the converter emits it, and the browser then fails with `Unknown layer: GroupNormalization` — after the training run has been paid for. Caught by adding a **TF.js round-trip gate** rather than by losing a run to it.
+
+**7. LayerNorm looked like the answer and wasn't.** LayerNorm *is* supported by TF.js (round-trip divergence 1.1e-8) and shares GroupNorm's no-moving-statistics property, so it was the obvious substitute. Gate 4 then froze at loss ~22.8 with CER exactly 1.0 for 165 epochs — blank collapse. Because variable-length labels were the other change in flight, I isolated the CTC wiring first, feeding `ctc_batch_cost` a hand-built perfect prediction: loss 0.000357 at lengths 4, 8 and 5, large loss under deliberately wrong lengths, and an exact decode round-trip including repeated characters. Wiring proved correct, so the model was the variable. A three-way ablation at identical seed and LR settled it:
+
+| Normalization | Loss @ 60 epochs | CER | Sample output |
+|---|---:|---:|---|
+| BatchNorm | **7.47** | 0.961 | `'B'` |
+| `LayerNormalization()` | 22.94 | 1.000 | `''` |
+| `LayerNormalization(axis=[1,2,3])` | 20.86 | 0.933 | `'PJT'` |
+
+The shared fall from ~80 to ~22 is only the trivial predict-blank-everywhere solution — every configuration finds it. Only BatchNorm escapes. Normalizing away per-sample activation scale appears to cost the CTC head the signal it needs to break symmetry early. → BatchNorm stays, with `momentum=0.9` (down from 0.99) so the moving averages track the weights closely, plus the best-checkpoint reload below, which removes the oscillation's actual risk.
+
+**8. Training could ship the worst model instead of the best.** `EarlyStopping(restore_best_weights=True)` only restores when patience is *exceeded*; its `on_train_end` does nothing but print. A run that used every epoch without triggering ended on the final epoch's weights, which then overwrote the checkpoint. Combined with the validation oscillation in (4), that could have shipped a badly broken model with no error anywhere. → `ModelCheckpoint` now writes weights-only to its own file and those weights are reloaded unconditionally before the final save.
+
+**9. Glyph clipping at long labels.** Covered under gate 1 above: the fixed 200px canvas fits four characters, and 7–8 character labels ran off the right edge while the filename still claimed the full label. Canvas width now scales at 50px per character.
+
 | Symptom | Root cause | Fix |
 |---|---|---|
 | 4 runs stuck near random (3–5%) | GlobalAveragePooling destroyed positional information | CRNN + CTC sequence model |
 | Loss frozen at ~15, 0% accuracy | CTC blank collapse / too-slow convergence | higher LR; pipeline confirmed correct via control experiment |
 | 100-sample gate bouncing at ~12 | tiny remainder batch corrupting BatchNorm + LR too high for mini-batch noise | drop remainder batch; `lr=2e-3` |
-| Validation swinging 97%↔0% for ~16 epochs | BatchNorm inference-stat lag under fast weight movement | LR decay let stats stabilize (GroupNorm would prevent it — see Future Work) |
+| Validation swinging 97%↔0% for ~16 epochs | BatchNorm inference-stat lag under fast weight movement | `momentum=0.9` + always reload the best checkpoint before saving |
+| 95.67% in-distribution, 0–28% on any other renderer | single generator, single font — the model learned the font | train on 4 renderers + augmentation; hold one out to measure |
+| Browser: `Unknown layer: GroupNormalization` | tfjs-layers does not implement GroupNorm | TF.js round-trip gate before training; keep BatchNorm |
+| Gate 4 frozen at loss ~22.8, CER 1.0 | LayerNorm cannot escape the CTC blank plateau here | reverted to BatchNorm after a 3-way ablation |
+| 8-char labels with only 5 glyphs visible | fixed-width canvas clipped long labels | canvas width scales at 50px/char |
+| Best epoch silently discarded at save time | `restore_best_weights` only fires when patience is exceeded | reload the checkpoint before the final save |
 
-**What I would improve: training stability.** The recurring culprit was BatchNorm's train/inference statistics gap — it caused both the 100-sample gate bounce and the validation oscillation. Replacing BatchNorm with GroupNorm or LayerNorm (which have no moving-average statistics and behave identically in training and inference) would eliminate the instability entirely and likely allow stable training at a higher learning rate. It's the single highest-value change for a future run.
+**What changed my mind: measurement beats intuition.** The single highest-value change looked like swapping the normalization layer — it was the obvious diagnosis for the oscillation, and I recommended it confidently. Measured, GroupNorm is unusable in the browser and LayerNorm does not converge on this task at all; the "obvious" fix was wrong twice over. Meanwhile the *actual* biggest problem — that the headline accuracy described one font rather than CAPTCHA reading — was invisible until something was built to measure it. Both lessons point the same way: the cheap measurement first, then the change.
 
 ---
 
 ## Limitations
 
-These are stated explicitly because they bound what the 97% number actually means:
+These bound what the accuracy numbers actually mean:
 
-1. **In-distribution accuracy only.** Training and validation data both come from the same Python `captcha` library with a single rendering style, so 97% measures how well the model learned *this generator* — not CAPTCHAs in general. There is no real-world or cross-generator test set, so true generalization is unmeasured. Against real CAPTCHAs (different fonts, colors, noise, anti-bot styling) accuracy would be **substantially lower**.
-2. **Fixed 4-character length.** The character count is baked into `TIME_STEPS`, the label shape, and the decode. Variable-length CAPTCHAs would require pipeline changes (CTC itself supports them, but the current code does not).
-3. **Single font / generator.** No visual diversity in the dataset, which is the main reason for the domain gap in (1).
-4. **`0`/`O` ambiguity is unresolved** and dominates the error — inherent to the glyphs in this font rather than a model defect.
-5. **No augmentation or regularization.** Final train loss (~0.01) is far below validation loss (~0.14) — mild overfitting. Augmentation/dropout would tighten this and improve robustness.
-6. **Training was unstable.** The BatchNorm oscillation (see Results) made the run fragile — an unlucky early-stop on a "good" spike could have shipped a worse model. The final model is fine because best weights were restored, but the process needs hardening.
-7. **Greedy CTC decoding**, not beam search — leaves a little accuracy on the table for ambiguous inputs.
-8. **Training is CPU-only** (~3.5 hrs for this run). GPU training requires WSL2.
+1. **Still synthetic.** Every renderer is a generator run locally, not a CAPTCHA scraped from a live site. `securimage_style` reproduces Securimage's *distortion model* in PIL rather than being Securimage (PHP is not available in this environment), so it is an imitation of the geometry, not the original rasteriser. `claptcha` and `svg_captcha` are genuinely different real packages, which is why they carry most of the evidential weight. Accuracy against real deployed CAPTCHAs remains unmeasured.
+2. **One held-out renderer, not several.** The retrained model trains on four renderers and holds out `svg_captcha` alone. A two- or three-renderer holdout would support a stronger generalization claim; this one is a genuine but narrow test. Every benchmark row is explicitly marked *trained* or *HELD OUT* so the distinction cannot be glossed over.
+3. **`0`/`O` ambiguity is unresolved** and dominates the in-distribution error — inherent to the glyphs rather than a model defect.
+4. **Normalization is a compromise.** BatchNorm's train/inference statistics gap causes the validation oscillation, but GroupNorm cannot be loaded by TF.js and LayerNorm does not converge on this task (both measured — see Challenges). `momentum=0.9` and the best-checkpoint reload mitigate the consequences without removing the cause.
+5. **Greedy CTC decoding**, not beam search — leaves a little accuracy on the table for ambiguous inputs.
+6. **Detection is measured on 8 synthetic pages**, not a crawl of the real web. They reproduce real markup (Securimage, django-simple-captcha, phpBB-style) and include a false-positive page, but 100% on eight pages is not 100% on the internet.
+7. **Cross-origin iframes and `blob:` URLs are still out of reach**, as before.
+8. **Training is CPU-only.** GPU training requires WSL2.
+9. **The extension ships no model in the repo.** Weights are gitignored, so a clone cannot solve anything until the pipeline is run or a release artifact is attached — still the biggest practical barrier to anyone using this.
 
 ---
 
@@ -387,12 +499,17 @@ These are stated explicitly because they bound what the 97% number actually mean
 
 Concrete next steps, roughly in order of value:
 
-- **Replace BatchNorm with GroupNorm (or LayerNorm).** These have no train/inference statistics gap, which would eliminate the validation oscillation and likely allow stable training at a higher learning rate — directly fixing the biggest process limitation.
-- **Data augmentation + multiple generators/fonts.** Rotation, scaling, blur, and elastic distortion, plus CAPTCHAs from several libraries, would attack the domain gap and give a meaningful estimate of real-world generalization.
-- **A real-world / cross-generator test set** to measure out-of-distribution accuracy honestly.
-- **Variable-length support.** Generalize `TIME_STEPS`, labels, and decode so the model handles 4–6 character CAPTCHAs (CTC already supports this).
-- **Beam-search decoding** to recover a few of the ambiguous cases greedy decoding misses.
+- **Ship a release artifact.** Attach the converted TF.js model and a packaged `extension.zip` to a GitHub release, with a `build_extension.py` that fetches the TF.js bundles, generates icons and zips. Right now a clone cannot solve a single CAPTCHA without running the whole pipeline — this is the largest gap between "interesting repo" and "usable tool."
+- **A genuinely real test set.** Self-host the actual PHP/Node CAPTCHA packages (Securimage proper, KCAPTCHA) rather than reproducing their distortion models, and measure against those. Scraping live sites is the wrong route: unlabelled, and it turns a research project into an abuse tool.
+- **More held-out renderers.** One holdout supports a narrow claim; three would support a real one.
+- **Confidence scores.** The full softmax is already available — surface mean per-character max probability in the popup and refuse to auto-fill below a threshold. Directly addresses the "wrong answer silently submitted" failure mode.
+- **Beam-search decoding** to recover some of the ambiguous cases greedy decoding misses.
+- **Per-site permissions.** Replace `<all_urls>` with `optional_host_permissions` so the extension is not reading every page by default — better privacy posture and far better Web Store reviewability.
+- **Automate the gates in CI.** They have caught five distinct silent bugs; they should run on every push rather than when someone remembers.
+- **Post-training quantization** (`--quantize_uint8`) to cut the 6.4 MB model to ~1.6 MB and speed up service-worker cold starts.
 - **Migrate `.h5` → `.keras`** to drop the legacy-format save warning.
+
+Deliberately *not* pursued: reCAPTCHA, hCaptcha and Turnstile. Those stopped being image-recognition problems years ago — they are behavioural and risk-scoring systems where the image is barely the point, and no amount of CRNN work touches them.
 
 ---
 
