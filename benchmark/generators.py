@@ -36,6 +36,7 @@ import math
 import random
 import string
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 CHARACTER_SET = string.ascii_uppercase + string.digits
@@ -153,21 +154,29 @@ class SecurimageStyle:
         y0, y1 = rng.randint(25, 55), rng.randint(25, 55)
         draw.line([(0, y0), (w, y1)], fill=line_col, width=rng.randint(1, 3))
 
-        # Sine-wave warp, column by column.
+        # Sine-wave warp: each column is shifted vertically by a sine of its x.
+        # Vectorised with numpy rather than a per-pixel Python loop — at
+        # 200x80 that loop was 16,000 interpreter round-trips per image and
+        # dominated dataset generation time.
         amp = rng.uniform(2.5, 6.0)
         period = rng.uniform(45, 90)
         phase = rng.uniform(0, math.pi * 2)
-        src = img.load()
-        warped = Image.new("RGB", (w, h), bg)
-        dst = warped.load()
-        for cx in range(w):
-            shift = int(amp * math.sin(2 * math.pi * cx / period + phase))
-            for cy in range(h):
-                sy = cy + shift
-                if 0 <= sy < h:
-                    dst[cx, cy] = src[cx, sy]
 
-        warped = warped.filter(ImageFilter.SMOOTH)
+        arr = np.asarray(img)                                   # (h, w, 3)
+        cols = np.arange(w)
+        shift = (amp * np.sin(2 * np.pi * cols / period + phase)).astype(int)  # (w,)
+
+        rows = np.arange(h)[:, None]                            # (h, 1)
+        src_rows = rows + shift[None, :]                        # (h, w)
+        valid = (src_rows >= 0) & (src_rows < h)
+
+        out = np.empty_like(arr)
+        out[:] = np.array(bg, dtype=arr.dtype)
+        clipped = np.clip(src_rows, 0, h - 1)
+        gathered = arr[clipped, cols[None, :]]                  # (h, w, 3)
+        out[valid] = gathered[valid]
+
+        warped = Image.fromarray(out).filter(ImageFilter.SMOOTH)
         warped.save(path)
 
 
