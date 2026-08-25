@@ -90,6 +90,21 @@ def label_from_filename(fn):
     return fn.split("_")[0]
 
 
+def generator_from_filename(fn):
+    """Generator name from {LABEL}_{GENERATOR}_{INDEX}.png, or None if absent.
+
+    Generator names themselves contain underscores ('captcha_baseline'), so the
+    name is everything between the first and last underscore rather than a
+    fixed field. Recorded so the benchmark can state which renderers were
+    trained on instead of relying on someone remembering.
+    """
+    stem = fn[:-4] if fn.lower().endswith(".png") else fn
+    parts = stem.split("_")
+    if len(parts) < 3:
+        return None
+    return "_".join(parts[1:-1]) or None
+
+
 def save_sample_check(images, labels, lengths, output_dir, n=6):
     """Gate 1: save a few preprocessed images so glyphs can be eyeballed."""
     n = min(n, len(images))
@@ -182,6 +197,24 @@ def prepare_dataset(dataset_dir, output_dir):
     np.save(os.path.join(output_dir, "y_val.npy"),     y[idx_val])
     np.save(os.path.join(output_dir, "len_train.npy"), lengths[idx_train])
     np.save(os.path.join(output_dir, "len_val.npy"),   lengths[idx_val])
+
+    # Record which renderers produced this dataset, so evaluate_ood can label
+    # each benchmark row as in-training or held-out from fact rather than memory.
+    gen_counts = {}
+    for fn in filenames:
+        g = generator_from_filename(fn)
+        if g:
+            gen_counts[g] = gen_counts.get(g, 0) + 1
+    info = {
+        "train_generators": sorted(gen_counts),
+        "counts": gen_counts,
+        "min_len": int(lengths.min()),
+        "max_len": int(lengths.max()),
+        "n": int(kept),
+    }
+    with open(os.path.join(output_dir, "dataset_info.json"), "w") as f:
+        json.dump(info, f, indent=2)
+    print(f"Generators in this dataset: {info['train_generators']}")
 
     save_sample_check(X[idx_train], y[idx_train], lengths[idx_train], output_dir)
 

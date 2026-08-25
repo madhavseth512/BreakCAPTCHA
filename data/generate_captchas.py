@@ -111,6 +111,18 @@ if __name__ == "__main__":
     else:
         gens = [g for g in PY_GENERATOR_NAMES if g != args.holdout]
 
+    # svg_captcha is Node-only and never appears in PY_GENERATOR_NAMES, so the
+    # default --holdout filter above is a no-op for it: it is held out because
+    # this script cannot produce it at all, not because it was excluded. That is
+    # still a genuine holdout, but say so plainly rather than implying the flag
+    # did the work -- and warn when a holdout name has no effect for any other
+    # reason, which would silently train on a renderer meant to be reserved.
+    if args.holdout and args.holdout not in PY_GENERATOR_NAMES:
+        print(f"NOTE: '{args.holdout}' is not a Python generator, so it is held out "
+              f"by construction (only benchmark/render_svg_captcha.mjs makes it).")
+    elif args.holdout and args.holdout in gens:
+        print(f"WARNING: holdout '{args.holdout}' is still in the training set.")
+
     unknown = [g for g in gens if g not in PY_GENERATOR_NAMES]
     if unknown:
         print(f"ERROR: unknown generator(s) {unknown}. Known: {PY_GENERATOR_NAMES}")

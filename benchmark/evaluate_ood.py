@@ -129,7 +129,18 @@ def main():
     ap.add_argument("--model", type=str, default="model/saved_model/captcha_model.h5")
     ap.add_argument("--sets",  type=str, default=DEFAULT_SETS)
     ap.add_argument("--out",   type=str, default=os.path.join(BENCH_DIR, "results"))
+    ap.add_argument("--dataset-info", type=str, default="data/processed/dataset_info.json",
+                    dest="dataset_info",
+                    help="Written by preprocess.py; names the renderers the model "
+                         "was trained on so each row can be marked in-training or "
+                         "held-out.")
     args = ap.parse_args()
+
+    trained_on = None
+    if os.path.exists(args.dataset_info):
+        with open(args.dataset_info) as f:
+            trained_on = set(json.load(f).get("train_generators", []))
+        print(f"Trained on: {sorted(trained_on)}")
 
     classes_path = os.path.join(os.path.dirname(args.model), "char_classes.json")
     with open(classes_path) as f:
@@ -169,10 +180,10 @@ def main():
         print(f"  exact {m['exact']*100:6.2f}%   per-char {m['per_char']*100:6.2f}%   "
               f"CER {m['cer']:.3f}   len-err {m['len_err']*100:5.1f}%")
 
-    _report(results, samples, args.out)
+    _report(results, samples, args.out, trained_on)
 
 
-def _report(results, samples, out_dir):
+def _report(results, samples, out_dir, trained_on=None):
     os.makedirs(out_dir, exist_ok=True)
 
     lines = []
@@ -184,15 +195,28 @@ def _report(results, samples, out_dir):
         "in-distribution accuracy, and anything else means the harness is at "
         "fault rather than the model.\n"
     )
-    lines.append("| Generator | n | Exact | Per-char | CER | Len-err | Description |")
-    lines.append("|---|---:|---:|---:|---:|---:|---|")
+    lines.append("| Generator | Seen in training? | n | Exact | Per-char | CER | Len-err |")
+    lines.append("|---|:--:|---:|---:|---:|---:|---:|")
     for name, m in results.items():
-        desc = GENERATOR_DESCRIPTIONS.get(name, "")
         pc = "n/a" if np.isnan(m["per_char"]) else f"{m['per_char']*100:.2f}%"
+        if trained_on is None:
+            seen = "?"
+        else:
+            seen = "trained" if name in trained_on else "**HELD OUT**"
         lines.append(
-            f"| `{name}` | {m['n']} | **{m['exact']*100:.2f}%** | {pc} | "
-            f"{m['cer']:.3f} | {m['len_err']*100:.1f}% | {desc} |"
+            f"| `{name}` | {seen} | {m['n']} | **{m['exact']*100:.2f}%** | {pc} | "
+            f"{m['cer']:.3f} | {m['len_err']*100:.1f}% |"
         )
+    if trained_on is not None:
+        held = [n for n in results if n not in trained_on]
+        held_txt = ", ".join("`" + h + "`" for h in held) or "nothing"
+        lines.append("")
+        lines.append(
+            "Only " + held_txt + " measures generalization: the other rows "
+            "are renderers the model was trained on, so they report "
+            "in-distribution accuracy."
+        )
+        lines.append("")
 
     ctrl = results.get("captcha_baseline")
     if ctrl:
