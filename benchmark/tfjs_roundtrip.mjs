@@ -11,7 +11,8 @@
  *
  * Usage:
  *   node tfjs_roundtrip.mjs <dir>
- *     where <dir> contains tfjs/model.json, probe.npy and ref.npy
+ *     where <dir> holds model.json (or tfjs/model.json), probe.npy and ref.npy
+ *   e.g. node tfjs_roundtrip.mjs ../export/tfjs_model
  */
 
 import * as tf from '@tensorflow/tfjs';
@@ -85,9 +86,22 @@ async function main() {
     const probe = readNpy(path.join(dir, 'probe.npy'));
     const ref = readNpy(path.join(dir, 'ref.npy'));
 
+    // Accept either layout: model.json directly in <dir> (what
+    // export/convert_to_tfjs.py produces) or in <dir>/tfjs (ad-hoc probes).
+    const candidates = [
+        path.join(dir, 'model.json'),
+        path.join(dir, 'tfjs', 'model.json'),
+    ];
+    const modelJson = candidates.find(p => fs.existsSync(p));
+    if (!modelJson) {
+        console.error('No model.json found. Looked in:');
+        for (const c of candidates) console.error('  ' + c);
+        process.exit(2);
+    }
+
     let model;
     try {
-        model = await tf.loadLayersModel(fileIOHandler(path.join(dir, 'tfjs', 'model.json')));
+        model = await tf.loadLayersModel(fileIOHandler(modelJson));
     } catch (e) {
         console.error('LOAD FAILED — tfjs-layers cannot construct this model.');
         console.error(`  ${e.message}`);
