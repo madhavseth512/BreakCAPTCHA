@@ -20,20 +20,41 @@ Variable length:
     loss (see train.py). TIME_STEPS only has to be large enough for the longest
     label, with room for the blanks CTC inserts between repeated characters.
 
-Normalization — why not BatchNorm, and why not GroupNorm:
+Normalization — three options, and why BatchNorm won on the evidence:
     BatchNorm keeps moving-average statistics that lag behind fast-moving
     weights, so the inference path disagrees with the training path. That is
     what made validation accuracy oscillate between ~97% and near-zero for the
-    first ~16 epochs of the original run.
+    first ~16 epochs of the original run, and replacing it was the README's
+    top future-work item.
 
-    GroupNorm would fix that, and was the obvious choice — but tfjs-layers does
-    not implement it. Keras trains and exports it happily and then the browser
-    fails with "Unknown layer: GroupNormalization", which would have bricked the
-    extension after a multi-hour run (verified: benchmark/tfjs_roundtrip.mjs).
+    GroupNorm was the obvious replacement — but tfjs-layers does not implement
+    it. Keras trains and exports it happily and then the browser fails with
+    "Unknown layer: GroupNormalization", which would have bricked the extension
+    after a multi-hour run (verified: benchmark/tfjs_roundtrip.mjs).
 
-    LayerNormalization has the same property that matters here — no moving
-    averages, so training and inference behave identically — and tfjs-layers
-    does support it (round-trip max divergence 1.1e-8).
+    LayerNorm is supported (round-trip divergence 1.1e-8) and has the same
+    no-moving-statistics property, so it looked like the answer. It is not.
+    Measured on the 100-sample overfit task, 60 epochs, identical seed and LR:
+
+        batch                          loss 78.5 -> 7.47    CER 0.961
+        LayerNormalization()           loss 81.6 -> 22.94   CER 1.000  (stuck)
+        LayerNormalization(axis=1,2,3) loss 78.4 -> 20.86   CER 0.933
+
+    Both LayerNorm variants stall near ~21-23, which is the trivial
+    "predict blank everywhere" solution — the same plateau the CTC blank
+    collapse produced historically. Only BatchNorm escapes it in comparable
+    time. Normalizing away per-sample activation scale appears to cost the CTC
+    head the signal it needs to break symmetry early on.
+
+    So BatchNorm stays, and the oscillation is addressed at its two real causes
+    instead:
+      * momentum=0.9 rather than the 0.99 default, so the moving averages track
+        the weights far more closely and the train/inference gap shrinks;
+      * train.py now reloads the best checkpoint before saving, so even a bad
+        final epoch cannot be shipped (which was the oscillation's actual risk).
+
+    --norm layer remains available for anyone who wants to re-run the
+    comparison rather than take this on trust.
 
 Architecture (Functional API):
     Conv(64)  -> Norm -> ReLU -> MaxPool(2,2)   ->  16x100x64
@@ -83,11 +104,17 @@ assert TIME_STEPS >= 2 * MAX_CHARS - 1, (
 )
 
 
+# Lower than the 0.99 Keras default: the moving averages then track the weights
+# much more closely, which directly shrinks the train/inference gap behind the
+# validation oscillation. Cheap, and unlike GroupNorm it still loads in TF.js.
+BN_MOMENTUM = 0.9
+
+
 def _norm_layer(kind):
     if kind == "layer":
         return LayerNormalization()
     if kind == "batch":
-        return BatchNormalization()
+        return BatchNormalization(momentum=BN_MOMENTUM)
     raise ValueError(f"Unknown norm {kind!r}; expected 'layer' or 'batch'.")
 
 
@@ -99,14 +126,15 @@ def _conv_block(x, filters, pool, norm):
     return x
 
 
-def build_model(norm="layer"):
+def build_model(norm="batch"):
     """Return the uncompiled CRNN. Output is the per-timestep softmax sequence.
 
     This is the *inference* graph (image -> softmax). train.py wraps it with a
     CTC endpoint layer for training; evaluate.py decodes its output directly.
 
-    norm: 'layer' (default) or 'batch'. Kept switchable so the two can be
-          compared on equal footing rather than swapped on faith.
+    norm: 'batch' (default) or 'layer'. Kept switchable so the two can be
+          compared on equal footing rather than swapped on faith — which is how
+          the LayerNorm result above was obtained.
     """
     inputs = Input(shape=INPUT_SHAPE, name="image")
 

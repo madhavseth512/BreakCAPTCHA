@@ -352,10 +352,11 @@ def parse_args():
     parser.add_argument("--output",     type=str, default="model/saved_model")
     parser.add_argument("--epochs",     type=int, default=50)
     parser.add_argument("--batch-size", type=int, default=32, dest="batch_size")
-    parser.add_argument("--norm",       type=str, default="layer", choices=["layer", "batch"],
-                        help="Normalization layer. 'layer' avoids the BatchNorm "
-                             "train/inference statistics gap; 'batch' reproduces "
-                             "the original run for comparison.")
+    parser.add_argument("--norm",       type=str, default="batch", choices=["batch", "layer"],
+                        help="Normalization layer. 'batch' (default, momentum=0.9) "
+                             "is the only one measured to escape the CTC blank "
+                             "plateau in reasonable time; 'layer' is kept so that "
+                             "comparison can be re-run. See model_architecture.py.")
     parser.add_argument("--no-augment", action="store_true", dest="no_augment",
                         help="Disable training-time augmentation.")
     parser.add_argument("--overfit",    type=int, default=0,
