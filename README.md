@@ -227,18 +227,33 @@ Run each phase in order from the project root with the virtual environment activ
 ### Phase 1 — Generate Training Data
 
 ```bash
-python -m data.generate_captchas --count 50000
+python -m data.generate_captchas --count 60000
 ```
 
-Generates synthetic CAPTCHA images into `data/dataset/`. Labels are embedded in filenames (`ABCD_00001.png`).
+Generates CAPTCHAs into `data/dataset/`, split evenly across every training
+renderer, with lengths sampled in `[--min-len, --max-len]`. Labels and
+provenance are embedded in the filename: `{LABEL}_{GENERATOR}_{INDEX}.png`.
 
-> **Reproducing the reported numbers:** `--count` defaults to **10,000**, but the accuracy in [Results](#results) comes from **50,000** images — Phase 2's 80/20 split turns that into the 40,000 train / 10,000 validation sets quoted throughout. Pass `--count 50000` as shown above; the default is only a quick smoke run.
+Canvas width scales at 50px per character (4 chars → the original 200×80).
+A fixed-width canvas silently clips 7–8 character labels — see gate 1 in
+[Validation Gates](#validation-gates).
+
+> **`svg_captcha` is never generated here.** It is produced only by
+> `benchmark/render_svg_captcha.mjs`, which makes it the held-out renderer:
+> the one the model has provably never seen. Training on every generator would
+> leave nothing to measure generalization with, and the resulting number would
+> mean exactly as little as the original 97% did.
 
 Options:
 ```
---count   Number of images to generate  (default: 10000)
---seed    Random seed                   (default: 42)
---output  Output directory              (default: data/dataset)
+--count       Total images across all generators  (default: 60000)
+--seed        Random seed                         (default: 42)
+--output      Output directory                    (default: data/dataset)
+--min-len     Shortest label                      (default: 4)
+--max-len     Longest label                       (default: 8)
+--generators  Comma-separated subset of renderers (default: all Python ones)
+--holdout     Renderer reserved for evaluation    (default: svg_captcha)
+--keep        Add to the existing dataset instead of clearing it
 ```
 
 ---
@@ -249,7 +264,27 @@ Options:
 python -m preprocessing.preprocess
 ```
 
-Resizes each image to 32×200, converts to grayscale, and normalizes to [0,1] — no thresholding or segmentation. Saves whole-image arrays (`X_*.npy`), integer label sequences (`y_*.npy`, shape `(N, 4)`), and `char_classes.json` to `data/processed/`. Also writes `sample_check.png` (5 preprocessed images) so you can confirm glyphs are legible.
+Resizes each image to 32×200 and converts to grayscale — no thresholding or
+segmentation. Writes to `data/processed/`:
+
+| File | Contents |
+|---|---|
+| `X_train.npy` / `X_val.npy` | images, `(N, 32, 200, 1)` **uint8** |
+| `y_train.npy` / `y_val.npy` | label indices, `(N, MAX_CHARS)`, zero-padded |
+| `len_train.npy` / `len_val.npy` | true label length per sample |
+| `char_classes.json` | the fixed 36-character alphabet |
+| `dataset_info.json` | which renderers produced this dataset |
+| `sample_check.png` | gate 1 — eyeball the glyphs |
+
+Pixels are cached as **uint8**, not float32, and divided by 255 inside the
+`tf.data` pipeline. Identical numerics, a quarter of the disk: 384 MB instead of
+1.5 GB for 60,000 images, and no multi-gigabyte peak while building.
+
+`dataset_info.json` records provenance so `evaluate_ood.py` can mark each
+benchmark row *trained* or *HELD OUT* from fact rather than from memory —
+without it, a retrained model scores well on rows that are no longer
+out-of-distribution and the table looks like generalization while measuring
+memorisation.
 
 Options:
 ```
@@ -265,13 +300,21 @@ Options:
 python -m model.train
 ```
 
-Trains the CRNN with CTC loss and saves the best inference model (image → softmax) to `model/saved_model/captcha_model.h5`. A custom callback greedy-decodes the validation set each epoch and logs real per-character and full-CAPTCHA accuracy.
+Trains the CRNN with CTC loss and saves the best inference model (image →
+softmax) to `model/saved_model/captcha_model.h5`. A callback greedy-decodes the
+validation set each epoch and logs real exact-match accuracy and CER.
+
+The best weights are checkpointed to their own `best_weights.h5` and **reloaded
+before the final save**. `EarlyStopping(restore_best_weights=True)` only restores
+when patience is actually exceeded — a run that uses every epoch otherwise ends
+on the last epoch's weights, which given the validation oscillation can be far
+worse than the checkpoint.
 
 > **Validation gate — run this first.** Before a full run, confirm the pipeline is wired correctly by overfitting a tiny subset:
 > ```bash
 > python -m model.train --overfit 100
 > ```
-> It must reach ~100% full-CAPTCHA accuracy on 100 samples. If it can't memorize 100 images, the loss/decode wiring is broken — fix that before training for real.
+> It must reach ~100% exact-match accuracy on 100 samples. If it can't memorize 100 images, the loss/decode wiring is broken — fix that before training for real. It exits non-zero on failure, so it can gate a script.
 
 Options:
 ```
@@ -279,8 +322,16 @@ Options:
 --output      Model output directory     (default: model/saved_model)
 --epochs      Max training epochs        (default: 50)
 --batch-size  Batch size                 (default: 32)
+--norm        batch | layer              (default: batch — see below)
+--no-augment  Disable training-time augmentation
 --overfit N   Overfit N samples to verify wiring, then exit (gate)
 ```
+
+> **On `--norm`:** BatchNorm is the default because it is the only option
+> measured to work. GroupNorm cannot be loaded by TF.js at all, and LayerNorm
+> does not escape the CTC blank plateau on this task. Both results are in
+> [Challenges & Debugging](#challenges--debugging); `--norm layer` exists so the
+> comparison can be re-run rather than taken on trust.
 
 ---
 
@@ -290,7 +341,38 @@ Options:
 python -m model.evaluate
 ```
 
-Reports per-character accuracy, per-CAPTCHA accuracy, per-class breakdown, and 10 sample predictions vs ground truth.
+Reports exact-match accuracy, **CER**, accuracy broken down by label length,
+length-misprediction rate, a per-class breakdown, the top-10 confused character
+pairs, and 20 sample predictions vs ground truth.
+
+Per-*position* accuracy is deliberately gone: with variable-length labels
+"position 3" is not comparable across samples, and a length mismatch makes
+positional alignment arbitrary. CER replaces it and, unlike exact match,
+keeps carrying information on hard data where exact match saturates at zero.
+
+---
+
+### Phase 4b — Benchmark generalization
+
+The step that answers whether the accuracy above means anything beyond one
+renderer. Full detail in [`benchmark/README.md`](benchmark/README.md).
+
+```bash
+pip install claptcha
+cd benchmark && npm install && cd ..
+
+python -m benchmark.build_sets --count 300     # render sets from 5 renderers
+python -m benchmark.evaluate_ood               # score the model on each
+
+cd benchmark
+node test_detection.mjs                        # detector precision/recall
+node parity_check.mjs --dir sets/captcha_baseline --limit 200
+cd .. && python -m benchmark.parity_report
+```
+
+`evaluate_ood` reads `data/processed/dataset_info.json` and marks every row
+*trained* or **HELD OUT**, so the table states plainly which rows measure
+generalization and which report in-distribution accuracy.
 
 ---
 
@@ -524,6 +606,11 @@ Deliberately *not* pursued: reCAPTCHA, hCaptcha and Turnstile. Those stopped bei
 | matplotlib | 3.8.4 | Training history plots |
 | captcha | 0.6.0 | Synthetic data generation |
 | tensorflowjs | 4.10.0 | Model export (Phase 5 only) |
+| pillow | >=10 | Renderers in `benchmark/generators.py` |
+| claptcha | latest | One of the benchmark renderers (benchmark only) |
+| svg-captcha | npm | Benchmark renderer (benchmark only) |
+| puppeteer-core | npm | Drives system Chrome for benchmarks (benchmark only) |
+| @tensorflow/tfjs | 4.10.0 npm | TF.js round-trip gate (benchmark only) |
 
 ---
 
