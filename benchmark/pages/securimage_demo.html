@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Securimage Demo</title><style>body{font-family:system-ui;padding:30px}form{max-width:420px}input{display:block;margin:8px 0;padding:6px;width:100%}img{display:block;margin:10px 0}</style></head><body>
+<h2>Contact form</h2>
+<form method="post" action="#">
+  <label for="name_f">Your name</label>
+  <input type="text" id="name_f" name="name">
+  <label for="email_f">Email</label>
+  <input type="text" id="email_f" name="email">
+  <div>
+    <img id="captcha_image" src="assets/captcha_img.png" width="200" height="80" alt="CAPTCHA Image">
+    <a href="#" onclick="return false">[ Different Image ]</a>
+  </div>
+  <label for="captcha_code">Enter the code above</label>
+  <input type="text" name="captcha_code" id="captcha_code" autocomplete="off" maxlength="6">
+  <input type="submit" value="Send">
+</form></body></html>

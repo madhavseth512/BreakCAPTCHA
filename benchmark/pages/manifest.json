@@ -1,0 +1,51 @@
+[
+  {
+    "file": "securimage_demo.html",
+    "desc": "Securimage (PHP) standard markup",
+    "expectImageId": "captcha_image",
+    "expectInputId": "captcha_code"
+  },
+  {
+    "file": "django_simple_captcha.html",
+    "desc": "django-simple-captcha; hidden captcha_0 decoy field",
+    "expectImageClass": "captcha",
+    "expectInputId": "id_captcha_1"
+  },
+  {
+    "file": "checkout_zipcode_trap.html",
+    "desc": "B4 regression: zipcode/promo_code/country_code precede the real field",
+    "expectImageId": "captchaimg",
+    "expectInputId": "cap_f"
+  },
+  {
+    "file": "login_form.html",
+    "desc": "Login form; username/password must never be filled",
+    "expectImageClass": "captcha-image",
+    "expectInputName": "captcha_answer"
+  },
+  {
+    "file": "ajax_injected.html",
+    "desc": "CAPTCHA injected after 400ms (MutationObserver path)",
+    "expectImageId": "captcha_image",
+    "expectInputId": "captcha_code",
+    "waitMs": 900
+  },
+  {
+    "file": "heuristic_unlabelled.html",
+    "desc": "Nothing named captcha; layer-3 heuristic only",
+    "expectImageSrcContains": "challenge.png",
+    "expectInputId": "ans"
+  },
+  {
+    "file": "phpbb_confirm.html",
+    "desc": "phpBB-style confirm_code; image has no identifying attributes",
+    "expectImageSrcContains": "confirm_code.png",
+    "expectInputId": "cc"
+  },
+  {
+    "file": "no_captcha.html",
+    "desc": "Ordinary page - ANY detection here is a false positive",
+    "expectImageId": null,
+    "expectInputId": null
+  }
+]

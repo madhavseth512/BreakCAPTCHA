@@ -44,7 +44,45 @@ const CONTAINER_SELECTORS = [
 const TEXT_INPUT_SELECTOR = 'input[type="text"], input[type="tel"], input:not([type])';
 
 // Fields that are obviously something else, even inside a CAPTCHA form.
-const NON_CAPTCHA_FIELD = /user|email|pass|phone|name|address|search|city|zip/i;
+// The *code family is deliberate: 'zipcode', 'postcode', 'promo_code',
+// 'country_code' and friends all match the weak input[name*="code"] selector
+// below, and on a checkout form they routinely sit before the real CAPTCHA
+// field. This regex is now applied to named matches too, not just fallbacks.
+const NON_CAPTCHA_FIELD =
+    /user|email|pass|phone|name|address|search|city|zip|postal|postcode|promo|coupon|discount|gift|country|area|dial|state|region/i;
+
+// Input selectors in DESCENDING confidence, applied one tier at a time.
+//
+// These cannot be collapsed into a single comma-joined querySelector: that
+// returns the first match in DOCUMENT order, not in selector order, so a
+// 'zipcode' field appearing earlier in the form would beat an input actually
+// named 'captcha'. Tiering is what makes the precedence real.
+const INPUT_SELECTOR_TIERS = [
+    // Tier 1 — the field says it is the CAPTCHA.
+    [
+        'input[name*="captcha" i]',
+        'input[id*="captcha" i]',
+        'input[class*="captcha" i]',
+        'input[placeholder*="captcha" i]',
+    ],
+    // Tier 2 — verification wording, still strong.
+    [
+        'input[name*="vcode" i]',
+        'input[name*="verify" i]',
+        'input[name*="verification" i]',
+        'input[id*="verify" i]',
+        'input[name*="securitycode" i]',
+        'input[name*="security_code" i]',
+        'input[placeholder*="verification" i]',
+    ],
+    // Tier 3 — bare 'code'. Weakest and the most false-positive-prone, which is
+    // exactly why it must never outrank tiers 1 and 2.
+    [
+        'input[name*="code" i]',
+        'input[id*="code" i]',
+        'input[placeholder*="code" i]',
+    ],
+];
 
 function _collect(selectorList) {
     const found = new Set();
@@ -125,18 +163,30 @@ function findCaptchaInput(captchaImg) {
     const form = captchaImg.closest('form');
 
     if (form) {
-        // Named for what it is.
-        const named = form.querySelector(
-            'input[name*="captcha" i], input[id*="captcha" i], ' +
-            'input[name*="verify" i], input[name*="code" i], ' +
-            'input[name*="vcode" i], input[placeholder*="captcha" i], ' +
-            'input[placeholder*="code" i]'
-        );
-        if (named) return named;
+        // Named for what it is — highest-confidence tier first.
+        for (const tier of INPUT_SELECTOR_TIERS) {
+            const hits = [];
+            for (const sel of tier) {
+                try {
+                    form.querySelectorAll(sel).forEach(el => {
+                        // Must still be a fillable text input. django-simple-captcha
+                        // ships a hidden 'captcha_0' key field alongside the visible
+                        // 'captcha_1' answer field, and both match on name — writing
+                        // the answer into the hidden key would break the form.
+                        if (!el.matches(TEXT_INPUT_SELECTOR)) return;
+                        if (!hits.includes(el) && !_isObviouslyOtherField(el)) hits.push(el);
+                    });
+                } catch (e) {
+                    // Selector unsupported here — skip it, keep the rest.
+                }
+            }
+            if (hits.length === 1) return hits[0];
+            if (hits.length > 1) return _nearestFollowing(captchaImg, hits);
+        }
 
         // Otherwise the text input nearest the image, ignoring obvious non-CAPTCHA fields.
         const inputs = [...form.querySelectorAll(TEXT_INPUT_SELECTOR)]
-            .filter(i => !NON_CAPTCHA_FIELD.test(`${i.name} ${i.id} ${i.placeholder || ''}`));
+            .filter(i => !_isObviouslyOtherField(i));
         if (inputs.length === 1) return inputs[0];
         if (inputs.length > 1) return _nearestFollowing(captchaImg, inputs);
     }
@@ -150,6 +200,12 @@ function findCaptchaInput(captchaImg) {
     }
 
     return null;
+}
+
+/** True when a field's own naming marks it as something other than a CAPTCHA. */
+function _isObviouslyOtherField(el) {
+    const hay = `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.className || ''}`;
+    return NON_CAPTCHA_FIELD.test(hay);
 }
 
 /** The first candidate after the image in document order, else the last before it. */

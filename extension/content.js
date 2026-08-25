@@ -15,8 +15,18 @@
 const MODEL_W = 200;
 const MODEL_H = 32;
 
+// Solve budgets. Filling an input dispatches 'input'/'change', and some sites
+// respond by refreshing the CAPTCHA — which swaps img.src, which the
+// MutationObserver below treats as a new CAPTCHA to solve. Without a ceiling
+// that is an unbounded fill -> refresh -> fill loop. These counters are never
+// reset, so a genuine refresh still gets a few honest retries while a runaway
+// page is capped.
+const MAX_SOLVES_PER_IMAGE = 5;
+const MAX_SOLVES_PER_PAGE = 25;
+
 let autoSolve = true;
 let scanScheduled = false;
+let pageSolveCount = 0;
 
 chrome.storage.local.get(['enabled'], (data) => {
     autoSolve = data.enabled !== false;
@@ -51,12 +61,24 @@ function scheduleScan() {
 function _runScan() {
     if (!autoSolve) return;
     for (const img of findCaptchaImages()) {
+        const run = () => _processCaptcha(img).catch(err =>
+            console.warn('[BreakCAPTCHA] scan failed:', err && err.message || err));
         if (img.complete && img.naturalWidth) {
-            _processCaptcha(img);
+            run();
         } else {
-            img.addEventListener('load', () => _processCaptcha(img), { once: true });
+            img.addEventListener('load', run, { once: true });
         }
     }
+}
+
+/** Whether another solve is allowed for this image, and charge it if so. */
+function _claimSolveBudget(img) {
+    if (pageSolveCount >= MAX_SOLVES_PER_PAGE) return false;
+    const used = parseInt(img.dataset.breakcaptchaSolves || '0', 10);
+    if (used >= MAX_SOLVES_PER_IMAGE) return false;
+    img.dataset.breakcaptchaSolves = String(used + 1);
+    pageSolveCount++;
+    return true;
 }
 
 async function _processCaptcha(img) {
@@ -65,12 +87,29 @@ async function _processCaptcha(img) {
     const input = findCaptchaInput(img);
     if (!input) return;  // Nothing to fill — solving would be pointless.
 
+    if (!_claimSolveBudget(img)) return;
+
     img.dataset.breakcaptchaProcessed = 'true';
 
-    const res = await _solve(img);
+    // A rejected sendMessage (dead service worker, model load failure) used to
+    // escape as an unhandled rejection with the processed flag already set, so
+    // the image was silently never retried. Clear the flag on failure and let
+    // the solve budget bound the retries.
+    let res;
+    try {
+        res = await _solve(img);
+    } catch (err) {
+        delete img.dataset.breakcaptchaProcessed;
+        console.warn('[BreakCAPTCHA] solve failed:', err && err.message || err);
+        return;
+    }
+
     if (res && res.ok) {
         _fillInput(input, res.text);
         chrome.storage.local.set({ lastResult: res.text });
+    } else {
+        delete img.dataset.breakcaptchaProcessed;
+        if (res && res.error) console.warn('[BreakCAPTCHA] solve error:', res.error);
     }
 }
 
@@ -84,7 +123,15 @@ async function _solveFirst() {
         return { ok: false, error: 'CAPTCHA image has not finished loading.' };
     }
 
-    const res = await _solve(img);
+    // Deliberately not budget-checked: this is an explicit user click, so it is
+    // never the runaway case the budget exists to stop.
+    let res;
+    try {
+        res = await _solve(img);
+    } catch (err) {
+        return { ok: false, error: String(err && err.message || err) };
+    }
+
     if (res && res.ok) {
         img.dataset.breakcaptchaProcessed = 'true';
         const input = findCaptchaInput(img);

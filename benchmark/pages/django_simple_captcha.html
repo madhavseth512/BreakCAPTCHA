@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Django Form</title><style>body{font-family:system-ui;padding:30px}form{max-width:420px}input{display:block;margin:8px 0;padding:6px;width:100%}img{display:block;margin:10px 0}</style></head><body>
+<h2>Register</h2>
+<form method="post">
+  <label for="id_username">Username</label>
+  <input type="text" name="username" id="id_username">
+  <label for="id_captcha_1">Captcha</label>
+  <img class="captcha" src="assets/django_field.png" width="200" height="80" alt="captcha">
+  <input type="hidden" name="captcha_0" id="id_captcha_0" value="a1b2c3d4e5">
+  <input type="text" name="captcha_1" id="id_captcha_1" autocomplete="off">
+  <input type="submit" value="Register">
+</form></body></html>

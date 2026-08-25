@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Checkout</title><style>body{font-family:system-ui;padding:30px}form{max-width:420px}input{display:block;margin:8px 0;padding:6px;width:100%}img{display:block;margin:10px 0}</style></head><body>
+<h2>Checkout</h2>
+<form method="post">
+  <label for="zip_f">ZIP code</label>
+  <input type="text" id="zip_f" name="zipcode" placeholder="ZIP code">
+  <label for="promo_f">Promo code</label>
+  <input type="text" id="promo_f" name="promo_code" placeholder="Promo code">
+  <label for="country_f">Country code</label>
+  <input type="text" id="country_f" name="country_code">
+  <div>
+    <img id="captchaimg" src="assets/captcha_img.png" width="200" height="80" alt="verification">
+  </div>
+  <label for="cap_f">Verification</label>
+  <input type="text" id="cap_f" name="captcha">
+  <input type="submit" value="Place order">
+</form></body></html>

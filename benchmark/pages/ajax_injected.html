@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>AJAX Injected</title><style>body{font-family:system-ui;padding:30px}form{max-width:420px}input{display:block;margin:8px 0;padding:6px;width:100%}img{display:block;margin:10px 0}</style></head><body>
+<h2>Support request</h2>
+<form method="post" id="f">
+  <input type="text" name="subject" placeholder="Subject">
+  <div id="slot"><em>loading verification...</em></div>
+  <input type="submit" value="Submit">
+</form>
+<script>
+  setTimeout(function () {
+    document.getElementById('slot').innerHTML =
+      '<img id="captcha_image" src="assets/captcha_img.png" width="200" height="80" alt="captcha">' +
+      '<input type="text" name="captcha_code" id="captcha_code">';
+  }, 400);
+</script></body></html>

@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Blog</title><style>body{font-family:system-ui;padding:30px}form{max-width:420px}input{display:block;margin:8px 0;padding:6px;width:100%}img{display:block;margin:10px 0}</style></head><body>
+<h2>Latest posts</h2>
+<form method="get" action="/search">
+  <input type="text" name="search" placeholder="Search the blog">
+  <input type="submit" value="Go">
+</form>
+<img src="assets/banner.png" width="600" height="100" alt="Site banner">
+<p>Some article text.</p>
+<img src="assets/photo.png" width="300" height="200" alt="A photo">
+<form method="post" action="/comment">
+  <input type="text" name="author_name" placeholder="Your name">
+  <input type="text" name="author_email" placeholder="Email">
+  <input type="submit" value="Post comment">
+</form></body></html>
