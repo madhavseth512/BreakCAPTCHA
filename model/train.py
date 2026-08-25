@@ -77,6 +77,50 @@ class CTCLayer(Layer):
         return y_pred
 
 
+BEST_META = "best_meta.json"
+
+
+class PersistentCheckpoint(ModelCheckpoint):
+    """ModelCheckpoint that remembers its best score across processes.
+
+    Stock ModelCheckpoint keeps `best` in memory only. On --resume it restarts
+    at inf, so the first epoch of the resumed run always "improves" and
+    overwrites the checkpoint -- even when the earlier run had reached a better
+    val_loss. That silently replaces a good model with a worse one, which is
+    exactly the failure the checkpointing exists to prevent.
+
+    The best value is written next to the weights on every save and reloaded
+    here, so resuming continues the same comparison instead of restarting it.
+    """
+
+    def __init__(self, filepath, **kwargs):
+        super().__init__(filepath, **kwargs)
+        self._meta_path = os.path.join(os.path.dirname(filepath), BEST_META)
+        prior = self._load_best()
+        if prior is not None:
+            self.best = prior
+            print("Checkpoint resuming from best " + self.monitor +
+                  "=" + format(prior, ".5f"))
+
+    def _load_best(self):
+        try:
+            with open(self._meta_path) as f:
+                meta = json.load(f)
+            if meta.get("monitor") != self.monitor:
+                return None
+            return float(meta["best"])
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def _save_model(self, epoch, batch, logs):
+        super()._save_model(epoch, batch, logs)
+        try:
+            with open(self._meta_path, "w") as f:
+                json.dump({"monitor": self.monitor, "best": float(self.best)}, f)
+        except (OSError, TypeError, ValueError):
+            pass  # never let bookkeeping kill a run
+
+
 def build_training_model(inference_model):
     """Wrap the inference CRNN with label + length inputs and a CTC endpoint."""
     label_input = Input(shape=(MAX_CHARS,), dtype="int32", name="label")
@@ -345,7 +389,7 @@ def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False,
         # write the *training* graph (custom CTCLayer and all) to captcha_model.h5,
         # which evaluate.py cannot load without custom_objects if a run dies partway.
         # captcha_model.h5 is written exactly once, after training, below.
-        ModelCheckpoint(best_weights_path, monitor="val_loss", save_best_only=True,
+        PersistentCheckpoint(best_weights_path, monitor="val_loss", save_best_only=True,
                         save_weights_only=True, verbose=1),
     ]
 
