@@ -1,6 +1,9 @@
 # BreakCAPTCHA
 
-A CNN-based CAPTCHA solver that generates synthetic training data, preprocesses images with OpenCV, trains a character classifier with TensorFlow/Keras, and deploys as a Chrome browser extension using TensorFlow.js for client-side inference.
+A CRNN+CTC CAPTCHA solver that generates synthetic training data from multiple
+renderers, trains end-to-end with TensorFlow/Keras, and deploys as a Chrome
+extension running TensorFlow.js entirely on-device — with a benchmark suite that
+measures whether any of it actually generalizes.
 
 ---
 
@@ -8,9 +11,17 @@ A CNN-based CAPTCHA solver that generates synthetic training data, preprocesses 
 
 BreakCAPTCHA targets standard 4-character alphanumeric CAPTCHAs (A–Z, 0–9). It treats CAPTCHA solving as a sequence recognition problem: the full image is fed to a CRNN (convolutional layers followed by bidirectional LSTMs) and trained end-to-end with CTC loss, which aligns the model's per-column output to the 4-character label without any explicit segmentation. The trained model is exported to TensorFlow.js and bundled inside a Chrome extension that auto-detects and solves CAPTCHAs on any webpage.
 
-On a held-out set of 10,000 synthetic CAPTCHAs from its own generator, the model reaches **97.05% full-string accuracy** and **99.18% per-character accuracy** (see [Results](#results)).
+On a held-out set of 12,000 CAPTCHAs spanning **four renderers** and **variable
+length (4-8 characters)**, the model reaches **92.02% exact-match accuracy** at a
+**character error rate of 0.0144** (see [Results](#results)).
 
-That number describes one renderer. Measured against CAPTCHAs from *other* renderers it collapses — changing only the font costs two thirds of the accuracy (see [Generalization](#generalization)). Closing that gap, and building the measurement infrastructure that exposed it, is most of what this project now is.
+An earlier version scored 97.05%, but on one renderer at fixed length 4 — and
+measured against *other* renderers it collapsed to 0-28%, because it had learned
+one font rather than character shapes. Finding that, and building the
+measurement suite that made it visible, is most of what this project now is.
+On a renderer held out of training entirely, transfer is real but still poor:
+per-character accuracy 58.77%, whole-string 6.33% (see
+[Generalization](#generalization)).
 
 ![Extension Demo](assets/Working%20Ext%20SS.png)
 
@@ -89,14 +100,52 @@ BreakCAPTCHA/
 
 ## Results
 
-**In-distribution.** Trained on 40,000 synthetic CAPTCHAs from `captcha.ImageCaptcha` and evaluated on a held-out 10,000-image validation set *from the same generator*. See [Generalization](#generalization) for what happens on any other renderer.
+Trained on 48,000 CAPTCHAs drawn from **four renderers** at **variable length
+(4-8 characters)**, evaluated on a held-out 12,000-image validation set.
 
 | Metric | Value |
 |---|---|
-| **Full-CAPTCHA accuracy** (all 4 chars correct) | **97.05%** (9,705 / 10,000) |
-| **Per-character accuracy** | **99.18%** |
-| Best epoch | 18 (early-stopped at 25, best weights restored) |
-| Validation CTC loss | 0.139 |
+| **Exact-match accuracy** (whole string correct) | **92.02%** (11,042 / 12,000) |
+| **Character error rate** | **0.0144** |
+| Length mispredicted | 0.83% |
+| Validation CTC loss | 0.284 |
+
+### Accuracy by label length
+
+| Length | n | Exact | CER |
+|---:|---:|---:|---:|
+| 4 | 2,334 | 93.53% | 0.017 |
+| 5 | 2,364 | 93.57% | 0.013 |
+| 6 | 2,450 | 93.14% | 0.012 |
+| 7 | 2,464 | 91.76% | 0.013 |
+| 8 | 2,388 | 88.11% | 0.017 |
+
+Accuracy degrades gently with length — 5.4 points from 4 to 8 characters — which
+is what you want from CTC: it is reading a sequence, not guessing a fixed shape.
+Length itself is almost never wrong (0.83%), so the residual errors are
+character substitutions rather than segmentation failures.
+
+> **Comparison with the earlier model.** The previous version scored **97.05%**,
+> but on a strictly easier problem: one renderer, one font, fixed length 4. That
+> model scores **0.00%** on labels of length 5-8 and mispredicts the length 83%
+> of the time. The 92.02% here covers four renderers and five lengths, so the
+> two numbers are not comparable and the lower one is the harder result.
+
+<details>
+<summary>Why the training run looks unusual</summary>
+
+This run was interrupted six times by the environment, so it was completed in
+resumed segments rather than one pass — which is why `--resume`,
+`--steps-per-epoch` and `--finalize` exist. Checkpoints are taken every 150
+steps (~2 min) and `PersistentCheckpoint` carries the best score across
+processes, so an interruption costs minutes rather than hours.
+
+The validation oscillation documented in [Challenges](#challenges--debugging)
+reappeared regardless of `momentum=0.9` — validation swung between 1.6% and
+79% for the first six epochs before `ReduceLROnPlateau` settled it. Lowering
+the momentum was not sufficient on its own; LR decay was still doing the work.
+
+</details>
 
 **Per-position accuracy** is high and even across all four slots — the model has no positional weak spot:
 
@@ -137,9 +186,9 @@ from the same renderer, so it could not distinguish *reads CAPTCHAs* from
 *memorised one library's font*. [`benchmark/`](benchmark/README.md) exists to
 answer that, and the answer for the original single-generator model was stark.
 
-### Cross-generator accuracy — the original model
+### The original model: 97% that described one font
 
-300 images per renderer, no retraining, model exactly as shipped:
+300 images per renderer, no retraining, model exactly as it shipped:
 
 | Generator | Exact | Per-char | CER | Len-err |
 |---|---:|---:|---:|---:|
@@ -154,18 +203,55 @@ consistent with 97.05% on 10,000), which validates the harness — the collapse 
 the other rows is the model, not the measurement.
 
 Two things stand out. **Changing only the font**, with the renderer, image size
-and every parameter held fixed, costs two thirds of the accuracy. And on
+and every other parameter held fixed, costs two thirds of the accuracy. And on
 `svg_captcha` the model returns two characters for a four-character image 96% of
 the time — it has not misread the glyphs, it has stopped segmenting them at all.
-CER is reported alongside exact match precisely because exact match saturates at
-zero here and stops carrying information.
 
 The conclusion is uncomfortable but clear: **the model learned that font, not
-character shapes.** That finding is what motivated multi-generator training,
-augmentation and variable-length support.
+character shapes.** Frozen as
+[`ood_results_baseline.md`](benchmark/results/ood_results_baseline.md).
 
-> Frozen as [`ood_results_baseline.md`](benchmark/results/ood_results_baseline.md)
-> so the retrained model has a like-for-like comparison.
+### After retraining on four renderers
+
+Same benchmark, same 300 images per renderer. `svg_captcha` is produced only by
+the Node generator and is **never** in the training set, so it is the only row
+that measures generalization:
+
+| Generator | Seen in training? | Before | After | CER before → after |
+|---|:--:|---:|---:|---:|
+| `captcha_baseline` | trained | 95.67% | **93.33%** | 0.011 → 0.020 |
+| `captcha_fonts` | trained | 28.67% | **91.00%** | 0.289 → 0.028 |
+| `securimage_style` | trained | 0.33% | **97.67%** | 0.794 → 0.007 |
+| `claptcha` | trained | 0.00% | **90.67%** | 0.852 → 0.024 |
+| `svg_captcha` | **HELD OUT** | 0.00% | **6.33%** | 0.969 → **0.611** |
+
+**On renderers it was trained on, the model is now strong across the board** —
+`claptcha` from 0% to 90.67%, `securimage_style` from 0.33% to 97.67%, and all
+of it at variable length rather than fixed 4. That is a real capability gain,
+but it is *not* transfer: those rows are in-distribution now.
+
+**On the held-out renderer, transfer is real but small.** 6.33% exact is not a
+usable solver. The interesting number is underneath it:
+
+| Metric | Before | After |
+|---|---:|---:|
+| exact match | 0.00% | 6.33% |
+| per-character | 0.00% | **58.77%** |
+| CER | 0.969 | **0.611** |
+| length error | 96.0% | 43.0% |
+
+The model went from emitting two-character noise to reading **the majority of
+characters correctly** on a renderer it has never seen. Exact match stays low
+because whole-string accuracy compounds — at ~59% per character, a 4-character
+string lands around 12%, and the observed 6.33% is in that neighbourhood.
+
+So the honest summary is: **partial transfer, not usable transfer.** Multi-
+renderer training moved the failure from "cannot segment glyphs at all" to
+"reads most characters but rarely a whole string." Getting from there to a
+working cross-renderer solver needs more renderer diversity, not more epochs.
+
+None of this would be visible without the benchmark — exact match alone reads
+`0.00% → 6.33%` and looks like noise. CER earns its place here.
 
 ### Detection accuracy
 
