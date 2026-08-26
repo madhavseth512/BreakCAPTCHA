@@ -423,6 +423,18 @@ def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False,
     X_val_f = X_val.astype("float32") / 255.0
     val_truths = texts_from_labels(y_val, len_val)
 
+    # A fresh run must not inherit the previous run's best score.
+    # PersistentCheckpoint reloads best_meta.json so that --resume continues the
+    # same comparison; without this, starting a NEW experiment in the same
+    # output directory would silently checkpoint nothing until it beat a model
+    # trained on different data -- and if the run were interrupted first, there
+    # would be no checkpoint at all.
+    if not resume:
+        stale = os.path.join(output_dir, BEST_META)
+        if os.path.exists(stale):
+            os.remove(stale)
+            print(f"Fresh run: cleared stale {BEST_META} from a previous experiment")
+
     callbacks = [
         DecodeAccuracy(inference_model, X_val_f, val_truths),
         EarlyStopping(monitor="val_loss", patience=8, restore_best_weights=True, verbose=1),
