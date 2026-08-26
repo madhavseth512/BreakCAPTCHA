@@ -43,10 +43,32 @@ from benchmark.generators import (  # noqa: E402
 )
 from model.model_architecture import MIN_CHARS, MAX_CHARS  # noqa: E402
 
-DEFAULT_HOLDOUT = "svg_captcha"
+# Three renderers reserved for evaluation, in increasing order of difficulty:
+#   captcha_fonts  same renderer as a trained one, different typeface (font shift)
+#   claptcha       a different real package (renderer shift)
+#   svg_captcha    a different real package, different language and rasteriser
+DEFAULT_HOLDOUT = "captcha_fonts,claptcha,svg_captcha"
 
 
-def generate_dataset(count, seed, output_dir, generators, min_len, max_len, fresh):
+def resolve_weights(generators, weights_arg):
+    """Per-generator share of the dataset.
+
+    domain_random deserves more than an equal slice: it is the only generator
+    whose purpose is variety, so every extra image from it adds new styles,
+    while extra images from a fixed renderer mostly repeat one style.
+    """
+    if weights_arg:
+        parts = [float(x) for x in weights_arg.split(",")]
+        if len(parts) != len(generators):
+            raise SystemExit("ERROR: --weights count does not match --generators")
+    else:
+        parts = [3.0 if g == "domain_random" else 1.0 for g in generators]
+    total = sum(parts)
+    return [x / total for x in parts]
+
+
+def generate_dataset(count, seed, output_dir, generators, min_len, max_len, fresh,
+                     weights=None):
     if fresh and os.path.exists(output_dir):
         # Deleting tens of thousands of small files takes minutes on Windows and
         # is completely silent, which twice looked like a hung generator. Say so.
@@ -59,20 +81,22 @@ def generate_dataset(count, seed, output_dir, generators, min_len, max_len, fres
             print("done.")
     os.makedirs(output_dir, exist_ok=True)
 
-    per_gen = count // len(generators)
-    print(f"Generating {count} images across {len(generators)} generator(s) "
-          f"(~{per_gen} each), lengths {min_len}-{max_len}")
+    weights = weights or [1.0 / len(generators)] * len(generators)
+    quotas = [int(count * f) for f in weights]
+    quotas[-1] = count - sum(quotas[:-1])   # last absorbs rounding
+    print(f"Generating {count} images, lengths {min_len}-{max_len}")
+    for _g, _q in zip(generators, quotas):
+        print(f"  {_g:20s} {_q:6d}  ({_q / count * 100:.0f}%)")
 
     index = 0
-    for name in generators:
-        print(f"\n[{name}] {GENERATOR_DESCRIPTIONS.get(name, '')}")
+    for name, quota in zip(generators, quotas):
+        print(f"[{name}] {GENERATOR_DESCRIPTIONS.get(name, '')}")
         gen = build_generator(name)
         # crc32, not hash(): Python randomises string hashing per process, which
         # would make the dataset irreproducible from the seed.
         rng = random.Random(seed + zlib.crc32(name.encode()) % 10_000)
 
-        # The last generator absorbs the remainder so the total is exact.
-        n = per_gen if name != generators[-1] else count - index
+        n = quota
 
         for _ in range(n):
             length = rng.randint(min_len, max_len)
@@ -97,7 +121,10 @@ def parse_args():
                    help=f"Comma-separated subset of {PY_GENERATOR_NAMES}. "
                         f"Default: all except --holdout.")
     p.add_argument("--holdout", type=str, default=DEFAULT_HOLDOUT,
-                   help="Generator reserved for OOD evaluation, never trained on.")
+                   help="Comma-separated generators reserved for OOD evaluation.")
+    p.add_argument("--weights", type=str, default="",
+                   help="Comma-separated share per selected generator "
+                        "(default: domain_random gets 3x the others).")
     p.add_argument("--keep", action="store_true",
                    help="Add to an existing dataset dir instead of clearing it.")
     return p.parse_args()
@@ -106,10 +133,12 @@ def parse_args():
 if __name__ == "__main__":
     args = parse_args()
 
+    holdouts = {h.strip() for h in args.holdout.split(",") if h.strip()}
+
     if args.generators:
         gens = [g.strip() for g in args.generators.split(",") if g.strip()]
     else:
-        gens = [g for g in PY_GENERATOR_NAMES if g != args.holdout]
+        gens = [g for g in PY_GENERATOR_NAMES if g not in holdouts]
 
     # svg_captcha is Node-only and never appears in PY_GENERATOR_NAMES, so the
     # default --holdout filter above is a no-op for it: it is held out because
@@ -117,11 +146,12 @@ if __name__ == "__main__":
     # still a genuine holdout, but say so plainly rather than implying the flag
     # did the work -- and warn when a holdout name has no effect for any other
     # reason, which would silently train on a renderer meant to be reserved.
-    if args.holdout and args.holdout not in PY_GENERATOR_NAMES:
-        print(f"NOTE: '{args.holdout}' is not a Python generator, so it is held out "
-              f"by construction (only benchmark/render_svg_captcha.mjs makes it).")
-    elif args.holdout and args.holdout in gens:
-        print(f"WARNING: holdout '{args.holdout}' is still in the training set.")
+    for h in sorted(holdouts):
+        if h not in PY_GENERATOR_NAMES:
+            print(f"NOTE: '{h}' is not a Python generator, so it is held out by "
+                  f"construction (only benchmark/render_svg_captcha.mjs makes it).")
+        elif h in gens:
+            print(f"WARNING: holdout '{h}' is still in the training set.")
 
     unknown = [g for g in gens if g not in PY_GENERATOR_NAMES]
     if unknown:
@@ -135,11 +165,12 @@ if __name__ == "__main__":
               f"(MAX_CHARS in model_architecture.py); got {args.min_len}-{args.max_len}")
         sys.exit(1)
 
+    weights = resolve_weights(gens, args.weights)
     print(f"Training generators: {gens}")
-    print(f"Held out for OOD evaluation (never trained on): {args.holdout}")
+    print(f"Held out (never trained on): {sorted(holdouts)}")
 
     generate_dataset(
         count=args.count, seed=args.seed, output_dir=args.output,
         generators=gens, min_len=args.min_len, max_len=args.max_len,
-        fresh=not args.keep,
+        fresh=not args.keep, weights=weights,
     )

@@ -242,13 +242,33 @@ def _augment(image):
     and sensor-style noise, plus a few pixels of translation. Anything stronger
     started destroying thin glyph strokes at 32px tall.
     """
-    image = tf.image.random_brightness(image, max_delta=0.15)
-    image = tf.image.random_contrast(image, lower=0.8, upper=1.25)
-    image = image + tf.random.normal(tf.shape(image), stddev=0.02)
+    image = tf.image.random_brightness(image, max_delta=0.18)
+    image = tf.image.random_contrast(image, lower=0.75, upper=1.3)
+    image = image + tf.random.normal(tf.shape(image), stddev=0.025)
 
     # Translate by up to 2px vertically / 4px horizontally via pad-and-crop.
     padded = tf.pad(image, [[2, 2], [4, 4], [0, 0]], mode="REFLECT")
     image = tf.image.random_crop(padded, tf.shape(image))
+
+    # Cutout: blank one small box, half the time. Forces the model to read a
+    # character from partial evidence instead of relying on every stroke being
+    # present, which is what happens when a noise line crosses a glyph. Kept
+    # small (<= 8px wide on a 200px strip) so it can never erase a whole
+    # character and turn the label into a lie.
+    if tf.random.uniform([]) < 0.5:
+        h = tf.shape(image)[0]
+        w = tf.shape(image)[1]
+        cut_h = tf.random.uniform([], 4, 12, dtype=tf.int32)
+        cut_w = tf.random.uniform([], 3, 9, dtype=tf.int32)
+        y0 = tf.random.uniform([], 0, tf.maximum(1, h - cut_h), dtype=tf.int32)
+        x0 = tf.random.uniform([], 0, tf.maximum(1, w - cut_w), dtype=tf.int32)
+        ys = tf.range(h)[:, None, None]
+        xs = tf.range(w)[None, :, None]
+        keep = tf.cast(~(((ys >= y0) & (ys < y0 + cut_h)) &
+                         ((xs >= x0) & (xs < x0 + cut_w))), image.dtype)
+        # Fill with the image's own mean so the patch reads as background
+        # rather than as a hard black bar the model could learn to ignore.
+        image = image * keep + tf.reduce_mean(image) * (1.0 - keep)
 
     return tf.clip_by_value(image, 0.0, 1.0)
 
