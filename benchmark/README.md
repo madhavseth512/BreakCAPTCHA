@@ -11,23 +11,32 @@ Each tool answers one question and writes a markdown table into `results/`.
 
 ## 1. Cross-generator evaluation — does the accuracy transfer?
 
-The training set came from exactly one renderer, so the headline accuracy could
-not distinguish *reads CAPTCHAs* from *memorised one library's font*.
+The project's first model was trained on exactly one renderer, so its headline
+97% could not distinguish *reads CAPTCHAs* from *memorised one library's font*.
+This is the tool that settled it — and that now measures every later model.
 
 ```bash
 python -m benchmark.build_sets --count 300      # render the sets
 python -m benchmark.evaluate_ood                 # score the model on each
 ```
 
-Five renderers, ordered by distance from the training distribution:
+Six renderers. Which are trained on and which are held out comes from
+`data/processed/dataset_info.json`, and `evaluate_ood.py` marks every row
+accordingly — so the table states which rows measure generalization rather than
+leaving it to be remembered.
 
-| Generator | What it is |
-|---|---|
-| `captcha_baseline` | The control — the exact call that produced the training data. |
-| `captcha_fonts` | Same library, system typefaces. `font_sizes` is set to the library default, so this differs in **typeface only**. |
-| `securimage_style` | Securimage's distortion model (sine warp, strike-through line, per-char rotation) reimplemented in PIL. PHP is not available here, so this imitates the geometry, not the original rasteriser — hence "style". |
-| `claptcha` | A different real PyPI package. |
-| `svg_captcha` | A real npm package used in Express backends, rasterised by headless Chrome. Held out of training entirely. |
+| Generator | What it is | Current split |
+|---|---|:--|
+| `captcha_baseline` | `captcha.ImageCaptcha` with its bundled font — what the project originally trained on. | trained |
+| `securimage_style` | Securimage's distortion model (sine warp, strike-through line, per-char rotation) reimplemented in PIL. PHP is not available here, so this imitates the geometry, not the original rasteriser — hence "style". | trained |
+| `domain_random` | Not an imitation of any product: randomizes font (313 validated system fonts), size, rotation, spacing, colour, warp, noise and blur on **every** image, so no two samples share a style. | trained |
+| `captcha_fonts` | Same library as `captcha_baseline`, system typefaces, library-default sizes — so it differs in **typeface only**. | **HELD OUT** |
+| `claptcha` | A different real PyPI package. | **HELD OUT** |
+| `svg_captcha` | A real npm package used in Express backends, rasterised by headless Chrome — vector strokes unlike anything PIL produces. | **HELD OUT** |
+
+The three held-out renderers are graded by distance from training (font shift →
+different package → different language and rasteriser), which is what lets the
+benchmark say *where* transfer breaks down rather than only that it does.
 
 Metrics are exact match, per-character accuracy, **CER** (character error rate)
 and length-error rate. CER earns its place because exact match saturates at zero
@@ -85,7 +94,9 @@ Results: [`results/parity_results.md`](results/parity_results.md).
 only at load time in the browser — after a training run has been paid for.
 
 ```bash
-cd benchmark && node tfjs_roundtrip.mjs <dir>   # dir holds tfjs/, probe.npy, ref.npy
+cd benchmark && node tfjs_roundtrip.mjs ../export/tfjs_model
+# <dir> needs model.json (or tfjs/model.json) plus probe.npy and ref.npy;
+# export/convert_to_tfjs.py writes all three.
 ```
 
 Loads a converted model through a filesystem `IOHandler` on the pure-JS
@@ -95,7 +106,12 @@ maximum absolute divergence from the Keras reference output.
 **Run this after any architecture change, before committing to a training run.**
 It is what caught `GroupNormalization`: Keras trains it, the converter emits it,
 and `tf.loadLayersModel` then fails with `Unknown layer: GroupNormalization`.
-`LayerNormalization` round-trips at 1.1e-8 and is used instead.
+
+`LayerNormalization` *does* round-trip cleanly (1.1e-8) — but it then failed to
+converge on this task, stalling at the CTC blank plateau, so the model keeps
+**BatchNorm** with `momentum=0.9`. Both results are in the main README's
+[Challenges](../README.md#challenges--debugging); passing this gate is necessary,
+not sufficient.
 
 ---
 

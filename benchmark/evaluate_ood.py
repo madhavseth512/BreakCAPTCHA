@@ -9,8 +9,9 @@ Metrics, and why each one is here:
 
     exact       full-string accuracy. The only metric that matters to the
                 extension: a CAPTCHA is right or it is not.
-    per-char    positional character accuracy. Comparable to the README's
-                99.18% only where predicted and true lengths agree.
+    per-char    character accuracy, defined only where the predicted and true
+                lengths agree (a length mismatch makes positional alignment
+                arbitrary). The coverage this is computed over is reported.
     CER         character error rate (Levenshtein distance / true length).
                 Degrades gracefully, unlike exact match — on a hard set where
                 exact match collapses to ~0%, CER still distinguishes "close but

@@ -13,7 +13,7 @@ Sample: 200 images from `captcha_baseline`.
 | p99 pixel diff | 0.05838 (14.89/255) |
 | max pixel diff | 0.29731 (75.81/255) |
 | mean correlation | 0.996573 |
-| **identical decodes** | **98.50%** |
-| accuracy, Python path | 96.00% |
-| accuracy, canvas path | 95.50% |
-| accuracy delta | -0.50 points |
+| **identical decodes** | **96.00%** |
+| accuracy, Python path | 86.00% |
+| accuracy, canvas path | 86.00% |
+| accuracy delta | +0.00 points |

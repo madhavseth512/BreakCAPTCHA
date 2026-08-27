@@ -1,32 +1,46 @@
 """
 Synthetic CAPTCHA data generator.
 
-Generates labeled CAPTCHA images. Labels are embedded in filenames:
+Generates labeled CAPTCHA images. Labels and provenance are embedded in the
+filename:
     {LABEL}_{GENERATOR}_{INDEX:06d}.png
 
-Two things changed here after the cross-generator benchmark showed the model had
-learned one font rather than character shapes (see benchmark/results/):
+Shaped by what the cross-generator benchmark measured (see benchmark/results/):
 
-1. Multiple renderers, not one.
-   Training on a single generator produced 95.67% on that generator and 0-28%
-   on every other one. The generator registry in benchmark/generators.py is
-   shared between training and evaluation so both draw from the same catalogue.
+1. Domain randomization, not just more renderers.
+   A model trained on one renderer scored 95.67% on it and 0-28% on every other
+   one -- it had learned the font. Training on four fixed renderers only gives
+   it four fonts to memorise. The fix is domain_random, which varies font,
+   size, rotation, spacing, colour, warp, noise and blur on every image, so
+   style is unlearnable and glyph shape is the only constant. It is weighted 3x
+   the others by default, because extra images from a varied generator add new
+   styles while extra images from a fixed one mostly repeat.
 
 2. Variable length.
    Length is sampled per image in [--min-len, --max-len]. CTC handles this
    natively; only the surrounding bookkeeping needed to stop assuming 4.
 
-HELD-OUT GENERATOR
-    --holdout defaults to svg_captcha, which is therefore never generated for
-    training. It is the honest out-of-distribution test: a renderer the model
-    has provably never seen. Training on every available generator would leave
-    nothing to measure generalization with, and the resulting number would mean
-    exactly as little as the original 97% did.
+HELD-OUT GENERATORS
+    --holdout defaults to three renderers, never generated for training, graded
+    by how far each sits from the training distribution:
+
+        captcha_fonts   same renderer as a trained one, different typeface
+        claptcha        a different real package
+        svg_captcha     different package, language and rasteriser
+
+    Holding out three rather than one is what lets the benchmark say WHERE
+    transfer breaks down instead of only that it does. Training on every
+    available renderer would leave nothing to measure generalization with, and
+    the resulting number would mean exactly as little as the original 97% did.
+
+    The split is recorded in data/processed/dataset_info.json by preprocess.py,
+    so evaluate_ood.py marks each row trained/held-out from fact.
 
 Usage:
     python -m data.generate_captchas
     python -m data.generate_captchas --count 60000 --min-len 4 --max-len 8
     python -m data.generate_captchas --generators captcha_baseline --count 5000
+    python -m data.generate_captchas --holdout claptcha,svg_captcha
 """
 
 import os

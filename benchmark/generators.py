@@ -1,31 +1,45 @@
 """
-Cross-generator CAPTCHA renderers for out-of-distribution evaluation.
+CAPTCHA renderers, shared by training and by out-of-distribution evaluation.
 
-The training set comes from exactly one renderer (`captcha.image.ImageCaptcha`
-with its bundled DroidSansMono.ttf). That makes the headline 97% an
-*in-distribution* number: it says how well the model learned this one library,
-not how well it reads CAPTCHAs. These generators exist to put a number on that
-gap by rendering the same kind of label through progressively less familiar
-software.
+This registry is the single catalogue of renderers in the project. `data/
+generate_captchas.py` draws training images from it and `benchmark/
+evaluate_ood.py` scores against it, so the two can never disagree about what a
+given generator is.
 
-Ordered by expected distance from the training distribution:
+Which renderers are trained on and which are held out is NOT decided here -- it
+is a flag on generate_captchas.py, and the resulting split is recorded in
+data/processed/dataset_info.json so the benchmark reports it from fact rather
+than from memory. See benchmark/results/ood_results.md for the current split.
 
-    captcha_baseline    identical to training — the control. Anything other than
-                        ~97% here means the harness itself is wrong.
-    captcha_fonts       same library, different typefaces and sizes. Isolates
-                        *font* shift from *renderer* shift.
-    securimage_style    a reimplementation of the distortion model used by
-                        Securimage (PHP), which real sites deploy: sine-wave
-                        warp, a line struck through the glyphs, coloured
-                        background. Different renderer, familiar geometry.
-    claptcha            a different real PyPI package (PIL-based, arc noise).
-    svg_captcha         a different real *npm* package, widely deployed in
-                        Express backends. Vector glyphs rasterised by Chrome —
-                        about as far from the training renderer as this gets.
+The renderers, roughly by distance from a conventional CAPTCHA library:
 
-Every renderer emits a 200x80 RGB PNG. Holding geometry fixed is deliberate:
-preprocessing resizes to 200x32 regardless, and fixing the source size keeps the
-experiment about *rendering style* rather than aspect-ratio handling.
+    captcha_baseline    captcha.ImageCaptcha with its bundled DroidSansMono.
+                        This is what the project originally trained on, and the
+                        cross-generator benchmark showed a model trained on it
+                        alone scored 95.67% here and 0-28% on everything else --
+                        it had learned the font, not character shapes.
+    captcha_fonts       same library, system typefaces, library-default sizes.
+                        Differs in TYPEFACE ONLY, which is what made it the
+                        sharpest measurement of the original failure.
+    securimage_style    the distortion model of Securimage (PHP), which real
+                        sites deploy: sine warp, a line struck through the
+                        glyphs, per-character rotation. PHP is unavailable here,
+                        so this imitates the geometry, not the rasteriser --
+                        hence "style".
+    claptcha            a different real PyPI package (PIL, arc/line noise).
+    domain_random       not an imitation of any product. Randomizes font (313
+                        validated system fonts), size, rotation, spacing,
+                        colour, warp, noise and blur on EVERY image, so no two
+                        samples share a style. Exists to make style unlearnable
+                        rather than to add one more style to memorise.
+    svg_captcha         a real npm package used in Express backends. Vector
+                        glyphs rasterised by Chrome, so stroke weight and
+                        anti-aliasing are unlike anything PIL produces.
+
+Canvas width scales at 50px per character (PIXELS_PER_CHAR), so a 4-character
+label still renders at exactly 200x80 and older comparisons stay valid, while
+longer labels are not clipped. Preprocessing resizes everything to 200x32
+afterwards, so the model input is the same either way.
 
 svg_captcha is produced by `render_svg_captcha.mjs` (Node + headless Chrome) and
 is handled as a batch, not per-image; see build_sets.py.
