@@ -11,17 +11,24 @@ measures whether any of it actually generalizes.
 
 BreakCAPTCHA targets standard 4-character alphanumeric CAPTCHAs (A–Z, 0–9). It treats CAPTCHA solving as a sequence recognition problem: the full image is fed to a CRNN (convolutional layers followed by bidirectional LSTMs) and trained end-to-end with CTC loss, which aligns the model's per-column output to the 4-character label without any explicit segmentation. The trained model is exported to TensorFlow.js and bundled inside a Chrome extension that auto-detects and solves CAPTCHAs on any webpage.
 
-On a held-out set of 12,000 CAPTCHAs spanning **four renderers** and **variable
-length (4-8 characters)**, the model reaches **92.02% exact-match accuracy** at a
-**character error rate of 0.0144** (see [Results](#results)).
+The first version of this model scored **97.05%** — and that number was almost
+meaningless. Measured against CAPTCHAs from *other* renderers it collapsed to
+0–28%, because it had learned one font rather than character shapes.
 
-An earlier version scored 97.05%, but on one renderer at fixed length 4 — and
-measured against *other* renderers it collapsed to 0-28%, because it had learned
-one font rather than character shapes. Finding that, and building the
-measurement suite that made it visible, is most of what this project now is.
-On a renderer held out of training entirely, transfer is real but still poor:
-per-character accuracy 58.77%, whole-string 6.33% (see
-[Generalization](#generalization)).
+Finding that required building a benchmark the project did not have. Fixing it
+required **domain randomization** — making style unlearnable rather than adding
+more styles to learn — with the network left completely unchanged. On renderers
+held out of training entirely:
+
+| Held-out renderer | Before | After |
+|---|---:|---:|
+| `captcha_fonts` (font shift) | 28.67% | **75.33%** |
+| `claptcha` (different package) | 0.00% | **62.67%** |
+| `svg_captcha` (different rasteriser) | 0.00% | 6.67% |
+
+In-distribution accuracy is now **75.89%** at a character error rate of
+**0.0514**, on a validation set where almost every image is a font the model has
+never seen (see [Results](#results) for why that is lower *and* better).
 
 ![Extension Demo](assets/Working%20Ext%20SS.png)
 
@@ -100,36 +107,49 @@ BreakCAPTCHA/
 
 ## Results
 
-Trained on 48,000 CAPTCHAs drawn from **four renderers** at **variable length
-(4-8 characters)**, evaluated on a held-out 12,000-image validation set.
+Trained on 48,000 CAPTCHAs, 60% of them **domain-randomized** (every image gets
+its own font from 313 system fonts, colour, spacing, rotation, warp, noise and
+blur), at **variable length (4-8 characters)**. Evaluated on a held-out
+12,000-image validation set.
 
 | Metric | Value |
 |---|---|
-| **Exact-match accuracy** (whole string correct) | **92.02%** (11,042 / 12,000) |
-| **Character error rate** | **0.0144** |
-| Length mispredicted | 0.83% |
-| Validation CTC loss | 0.284 |
+| **Exact-match accuracy** (whole string correct) | **75.89%** (9,107 / 12,000) |
+| **Character error rate** | **0.0514** |
+| Length mispredicted | 1.38% |
+| Validation CTC loss | 0.967 |
 
 ### Accuracy by label length
 
 | Length | n | Exact | CER |
 |---:|---:|---:|---:|
-| 4 | 2,334 | 93.53% | 0.017 |
-| 5 | 2,364 | 93.57% | 0.013 |
-| 6 | 2,450 | 93.14% | 0.012 |
-| 7 | 2,464 | 91.76% | 0.013 |
-| 8 | 2,388 | 88.11% | 0.017 |
+| 4 | 2,408 | 78.78% | 0.065 |
+| 5 | 2,506 | 78.69% | 0.053 |
+| 6 | 2,440 | 77.70% | 0.045 |
+| 7 | 2,334 | 74.85% | 0.046 |
+| 8 | 2,312 | 68.99% | 0.053 |
 
-Accuracy degrades gently with length — 5.4 points from 4 to 8 characters — which
-is what you want from CTC: it is reading a sequence, not guessing a fixed shape.
-Length itself is almost never wrong (0.83%), so the residual errors are
-character substitutions rather than segmentation failures.
+Length itself is almost never wrong (1.38%), so the residual errors are
+character substitutions rather than segmentation failures — CTC is reading a
+sequence, not guessing a fixed shape.
 
-> **Comparison with the earlier model.** The previous version scored **97.05%**,
-> but on a strictly easier problem: one renderer, one font, fixed length 4. That
-> model scores **0.00%** on labels of length 5-8 and mispredicts the length 83%
-> of the time. The 92.02% here covers four renderers and five lengths, so the
-> two numbers are not comparable and the lower one is the harder result.
+> **This number is lower than earlier versions on purpose.** Three models exist
+> in this project's history, and each scores worse than the last on its own
+> validation set while being strictly more capable:
+>
+> | Model | Own val accuracy | Trained on | Lengths |
+> |---|---:|---|---|
+> | v1 | 97.05% | 1 renderer, 1 font | 4 only |
+> | v2 | 92.02% | 4 renderers | 4-8 |
+> | **v3** | **75.89%** | **domain-randomized, 313 fonts** | **4-8** |
+>
+> v1 scores **0%** on labels longer than 4 characters and **0%** on any renderer
+> it was not trained on. v3's validation set is 60% domain-randomized, meaning
+> almost every image is a font and style it has never seen before — so its 75.89%
+> is measured on a task closer to "read arbitrary distorted text" than to "read
+> this one generator". The comparison that matters is
+> [Generalization](#generalization), where v3 beats v1 by 62 points on a held-out
+> renderer.
 
 <details>
 <summary>Why the training run looks unusual</summary>
@@ -211,47 +231,56 @@ The conclusion is uncomfortable but clear: **the model learned that font, not
 character shapes.** Frozen as
 [`ood_results_baseline.md`](benchmark/results/ood_results_baseline.md).
 
-### After retraining on four renderers
+### After domain randomization
 
-Same benchmark, same 300 images per renderer. `svg_captcha` is produced only by
-the Node generator and is **never** in the training set, so it is the only row
-that measures generalization:
+The fix for "learned one font" is not "learn four fonts" — that just gives the
+model four things to memorise. It is to make style **unlearnable**: one
+generator that randomizes font (313 validated system fonts), size, per-character
+rotation and baseline, spacing, colour, warp, noise and blur independently on
+every image, so no two training samples share a style and glyph shape is the
+only signal that stays constant. This is standard sim-to-real domain
+randomization. **The network was not changed at all** — same CRNN+CTC, same
+hyperparameters. Only the data distribution moved.
 
-| Generator | Seen in training? | Before | After | CER before → after |
-|---|:--:|---:|---:|---:|
-| `captcha_baseline` | trained | 95.67% | **93.33%** | 0.011 → 0.020 |
-| `captcha_fonts` | trained | 28.67% | **91.00%** | 0.289 → 0.028 |
-| `securimage_style` | trained | 0.33% | **97.67%** | 0.794 → 0.007 |
-| `claptcha` | trained | 0.00% | **90.67%** | 0.852 → 0.024 |
-| `svg_captcha` | **HELD OUT** | 0.00% | **6.33%** | 0.969 → **0.611** |
+The holdout also went from one renderer to **three**, graded by how far each sits
+from training:
 
-**On renderers it was trained on, the model is now strong across the board** —
-`claptcha` from 0% to 90.67%, `securimage_style` from 0.33% to 97.67%, and all
-of it at variable length rather than fixed 4. That is a real capability gain,
-but it is *not* transfer: those rows are in-distribution now.
+| Generator | Seen in training? | v1 (one font) | v3 (randomized) |
+|---|:--:|---:|---:|
+| `securimage_style` | trained | 0.33% | **98.33%** |
+| `captcha_baseline` | trained | 95.67% | **88.00%** |
+| `domain_random` | trained | — | **66.00%** |
+| `captcha_fonts` — *font shift* | **HELD OUT** | 28.67% | **75.33%** |
+| `claptcha` — *different package* | **HELD OUT** | 0.00% | **62.67%** |
+| `svg_captcha` — *different language & rasteriser* | **HELD OUT** | 0.00% | **6.67%** |
 
-**On the held-out renderer, transfer is real but small.** 6.33% exact is not a
-usable solver. The interesting number is underneath it:
+**Transfer is real now.** `claptcha` is a different PyPI package with a different
+renderer, and the model has never seen a single image from it: **0.00% → 62.67%**.
+`captcha_fonts` — the row that originally exposed the problem, where changing
+only the typeface destroyed two thirds of the accuracy — is now **75.33%** while
+still being held out.
 
-| Metric | Before | After |
-|---|---:|---:|
-| exact match | 0.00% | 6.33% |
-| per-character | 0.00% | **58.77%** |
-| CER | 0.969 | **0.611** |
-| length error | 96.0% | 43.0% |
+`captcha_baseline` drops from 95.67% to 88.00%, and that trade is the whole
+point: v1 spent its capacity memorising that one font. Giving up 7 points there
+bought 62 points on a renderer it had never seen.
 
-The model went from emitting two-character noise to reading **the majority of
-characters correctly** on a renderer it has never seen. Exact match stays low
-because whole-string accuracy compounds — at ~59% per character, a 4-character
-string lands around 12%, and the observed 6.33% is in that neighbourhood.
+### Where it still fails: `svg_captcha`
 
-So the honest summary is: **partial transfer, not usable transfer.** Multi-
-renderer training moved the failure from "cannot segment glyphs at all" to
-"reads most characters but rarely a whole string." Getting from there to a
-working cross-renderer solver needs more renderer diversity, not more epochs.
+6.67% exact, and worth being specific about rather than averaging away.
+`svg_captcha` draws thin vector outlines in pale pastel colours on white. After
+grayscale conversion and downscaling to 32×200, the strokes are both very thin
+and very low-contrast — a regime the randomizer covers poorly, because its
+glyphs are rasterised by PIL at chunky sizes and its low-contrast cases are
+still solid fills.
 
-None of this would be visible without the benchmark — exact match alone reads
-`0.00% → 6.33%` and looks like noise. CER earns its place here.
+The per-character number tells the more useful story: **53.61%**, with CER 0.526.
+The model reads about half the characters on a renderer whose entire visual
+style is outside its training distribution, but whole-string accuracy compounds,
+so half the characters right means almost no complete codes right.
+
+The honest read: domain randomization transfers well to renderers whose *style*
+differs and poorly to one whose *stroke statistics* differ. Closing that gap
+means randomizing stroke weight and rendering path too — not more epochs.
 
 ### Detection accuracy
 
@@ -668,9 +697,10 @@ The shared fall from ~80 to ~22 is only the trivial predict-blank-everywhere sol
 These bound what the accuracy numbers actually mean:
 
 1. **Still synthetic.** Every renderer is a generator run locally, not a CAPTCHA scraped from a live site. `securimage_style` reproduces Securimage's *distortion model* in PIL rather than being Securimage (PHP is not available in this environment), so it is an imitation of the geometry, not the original rasteriser. `claptcha` and `svg_captcha` are genuinely different real packages, which is why they carry most of the evidential weight. Accuracy against real deployed CAPTCHAs remains unmeasured.
-2. **One held-out renderer, not several.** The retrained model trains on four renderers and holds out `svg_captcha` alone. A two- or three-renderer holdout would support a stronger generalization claim; this one is a genuine but narrow test. Every benchmark row is explicitly marked *trained* or *HELD OUT* so the distinction cannot be glossed over.
+2. **Transfer is uneven, and one renderer still defeats it.** `svg_captcha` sits at 6.67% exact / 53.61% per-character. Domain randomization transfers well to renderers whose *style* differs and poorly to one whose *stroke statistics* differ — thin pale vector outlines survive grayscale downscaling badly, and the randomizer does not vary stroke weight or rendering path. Three renderers are held out and every benchmark row is marked *trained* or *HELD OUT*, so this cannot be averaged away.
 3. **`0`/`O` ambiguity is unresolved** and dominates the in-distribution error — inherent to the glyphs rather than a model defect.
 4. **Normalization is a compromise.** BatchNorm's train/inference statistics gap causes the validation oscillation, but GroupNorm cannot be loaded by TF.js and LayerNorm does not converge on this task (both measured — see Challenges). `momentum=0.9` and the best-checkpoint reload mitigate the consequences without removing the cause.
+5. **Training was chunked, not continuous.** The environment interrupted the run repeatedly, so it was completed in ~2-minute checkpointed segments via `--resume --steps-per-epoch`. Because `--resume` does not restore optimizer state, `ReduceLROnPlateau` never accumulated patience across chunks and the learning-rate schedule had to be stepped down by hand (`--lr`). A continuous run would likely score somewhat higher.
 5. **Greedy CTC decoding**, not beam search — leaves a little accuracy on the table for ambiguous inputs.
 6. **Detection is measured on 8 synthetic pages**, not a crawl of the real web. They reproduce real markup (Securimage, django-simple-captcha, phpBB-style) and include a false-positive page, but 100% on eight pages is not 100% on the internet.
 7. **Cross-origin iframes and `blob:` URLs are still out of reach**, as before.
@@ -684,8 +714,8 @@ These bound what the accuracy numbers actually mean:
 Concrete next steps, roughly in order of value:
 
 - **Ship a release artifact.** Attach the converted TF.js model and a packaged `extension.zip` to a GitHub release, with a `build_extension.py` that fetches the TF.js bundles, generates icons and zips. Right now a clone cannot solve a single CAPTCHA without running the whole pipeline — this is the largest gap between "interesting repo" and "usable tool."
-- **A genuinely real test set.** Self-host the actual PHP/Node CAPTCHA packages (Securimage proper, KCAPTCHA) rather than reproducing their distortion models, and measure against those. Scraping live sites is the wrong route: unlabelled, and it turns a research project into an abuse tool.
-- **More held-out renderers.** One holdout supports a narrow claim; three would support a real one.
+- **Randomize stroke weight and rendering path.** This is the specific gap `svg_captcha` exposes: the randomizer varies style but not stroke statistics, so thin pale vector outlines stay out of distribution. Rendering some training images as vector outlines (or varying stroke width and anti-aliasing directly) targets the one failure that remains.
+- **A genuinely real test set.** Self-host the actual PHP/Node CAPTCHA packages (Securimage proper, KCAPTCHA) rather than reproducing their distortion models. Scraping live sites is the wrong route: unlabelled, and it turns a research project into an abuse tool.
 - **Confidence scores.** The full softmax is already available — surface mean per-character max probability in the popup and refuse to auto-fill below a threshold. Directly addresses the "wrong answer silently submitted" failure mode.
 - **Beam-search decoding** to recover some of the ambiguous cases greedy decoding misses.
 - **Per-site permissions.** Replace `<all_urls>` with `optional_host_permissions` so the extension is not reading every page by default — better privacy posture and far better Web Store reviewability.

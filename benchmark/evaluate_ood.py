@@ -213,7 +213,8 @@ def _report(results, samples, out_dir, trained_on=None):
         held_txt = ", ".join("`" + h + "`" for h in held) or "nothing"
         lines.append("")
         lines.append(
-            "Only " + held_txt + " measures generalization: the other rows "
+            "Only " + held_txt + (" measures" if len(held) == 1 else " measure") +
+            " generalization: the other rows "
             "are renderers the model was trained on, so they report "
             "in-distribution accuracy."
         )

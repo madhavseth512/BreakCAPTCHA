@@ -376,7 +376,7 @@ def finalize(data_dir, output_dir, norm):
 
 
 def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False,
-          steps_per_epoch=None):
+          steps_per_epoch=None, val_subset=None, lr=2e-3):
     os.makedirs(output_dir, exist_ok=True)
     tf.random.set_seed(SEED)
     np.random.seed(SEED)
@@ -399,7 +399,13 @@ def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False,
 
     inference_model = build_model(norm=norm)
     training_model = build_training_model(inference_model)
-    training_model.compile(optimizer=Adam(learning_rate=2e-3, clipnorm=1.0))
+    # LR is a parameter because --resume does not restore optimizer state, so
+    # ReduceLROnPlateau's patience counter restarts with every chunk and never
+    # fires on an interrupted run. In the previous training the LR decays were
+    # what unlocked the last twenty points of accuracy, so on a chunked run it
+    # has to be stepped down by hand instead.
+    training_model.compile(optimizer=Adam(learning_rate=lr, clipnorm=1.0))
+    print(f"  learning rate: {lr}")
     inference_model.summary()
 
     model_path        = os.path.join(output_dir, "captcha_model.h5")
@@ -420,6 +426,19 @@ def train(data_dir, output_dir, epochs, batch_size, norm, augment, resume=False,
 
     # Validation images are normalized once here; the callback decodes them
     # directly rather than going back through the dataset pipeline.
+    # With short epochs, validation dominates wall-clock: a full 12,000-image
+    # pass runs every ~150 steps. A fixed subset keeps val_loss comparable
+    # across epochs (same images every time) while cutting the cost, which
+    # matters when the environment interrupts long runs and progress is only
+    # kept at checkpoints. The final numbers are always reported on the FULL
+    # validation set by model.evaluate, never on this subset.
+    if val_subset and val_subset < len(X_val):
+        X_val = X_val[:val_subset]
+        y_val = y_val[:val_subset]
+        len_val = len_val[:val_subset]
+        print(f"  validating on a fixed {val_subset}-image subset "
+              f"(model.evaluate still reports on all 12,000)")
+
     X_val_f = X_val.astype("float32") / 255.0
     val_truths = texts_from_labels(y_val, len_val)
 
@@ -511,6 +530,13 @@ def parse_args():
                              "comparison can be re-run. See model_architecture.py.")
     parser.add_argument("--no-augment", action="store_true", dest="no_augment",
                         help="Disable training-time augmentation.")
+    parser.add_argument("--lr", type=float, default=2e-3,
+                        help="Initial learning rate. Step this down manually across "
+                             "chunked --resume runs; the plateau scheduler cannot "
+                             "carry its patience across processes.")
+    parser.add_argument("--val-subset", type=int, default=0, dest="val_subset",
+                        help="Validate on the first N images only, for speed during "
+                             "frequent-checkpoint runs. 0 = full validation set.")
     parser.add_argument("--steps-per-epoch", type=int, default=0, dest="steps_per_epoch",
                         help="Cap steps per epoch so checkpoints happen more often. "
                              "Useful when long runs get interrupted; 0 = full pass.")
@@ -541,4 +567,6 @@ if __name__ == "__main__":
             augment=not args.no_augment,
             resume=args.resume,
             steps_per_epoch=args.steps_per_epoch or None,
+            val_subset=args.val_subset or None,
+            lr=args.lr,
         )
