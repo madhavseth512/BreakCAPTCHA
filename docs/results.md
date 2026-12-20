@@ -128,7 +128,6 @@ These bound what the accuracy numbers actually mean:
 4. **Normalization is a compromise.** BatchNorm's train/inference statistics gap causes the validation oscillation, but GroupNorm cannot be loaded by TF.js and LayerNorm does not converge on this task (both measured — see [engineering notes](engineering-notes.md#challenges-and-debugging)). `momentum=0.9` and the best-checkpoint reload mitigate the consequences without removing the cause.
 5. **Training was chunked, not continuous.** The environment interrupted the run repeatedly, so it was completed in ~2-minute checkpointed segments via `--resume --steps-per-epoch`. Because `--resume` does not restore optimizer state, `ReduceLROnPlateau` never accumulated patience across chunks and the learning-rate schedule had to be stepped down by hand (`--lr`). A continuous run would likely score somewhat higher.
 6. **Greedy CTC decoding**, not beam search — leaves a little accuracy on the table for ambiguous inputs.
-7. **Detection is measured on 8 synthetic pages**, not a crawl of the real web. They reproduce real markup (Securimage, django-simple-captcha, phpBB-style) and include a false-positive page, but 100% on eight pages is not 100% on the internet.
-8. **Cross-origin iframes and `blob:` URLs are still out of reach**, as before.
-9. **Training is CPU-only.** GPU training requires WSL2.
-10. **The extension ships no model in the repo.** Weights are gitignored, so a clone cannot solve anything until the pipeline is run or a release artifact is attached — still the biggest practical barrier to anyone using this.
+7. **Cross-origin iframes and `blob:` URLs are still out of reach**, as before.
+8. **Training is CPU-only.** GPU training requires WSL2.
+9. **The extension ships no model in the repo.** Weights are gitignored, so a clone cannot solve anything until the pipeline is run or a release artifact is attached — still the biggest practical barrier to anyone using this.

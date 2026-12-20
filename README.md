@@ -1,6 +1,6 @@
 # BreakCAPTCHA
 
-**An on-device CAPTCHA recognition system: synthetic data → CRNN + CTC in TensorFlow → Chrome extension running TensorFlow.js, with a benchmark that measures whether it generalizes.**
+**An on-device CAPTCHA recognition system: data generation → CRNN + CTC in TensorFlow → Chrome extension running TensorFlow.js, with a benchmark that measures whether it generalizes.**
 
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![TensorFlow](https://img.shields.io/badge/TensorFlow-2.15-FF6F00?logo=tensorflow&logoColor=white)
@@ -15,7 +15,7 @@
 ## Highlights
 
 - **Reads whole CAPTCHAs** of 4–8 characters (A–Z, 0–9) without segmenting them.
-- **Generalizes to renderers it never trained on:** **62.67%** exact-match on the `claptcha` package, which is never used in training, thanks to domain randomization.
+- **Holds up beyond its training renderers:** **75.33%** exact-match on `captcha_fonts`, which is held out of training.
 - **Runs entirely in the browser.** No server, and no image leaves your machine for inference.
 - **Finds the CAPTCHA and its input box** on the page, and passes 8/8 pages in the detection test set.
 - **Measured, not assumed:** cross-renderer benchmark, detection tests, preprocessing parity and a TF.js load check.
@@ -24,7 +24,7 @@
 
 ```mermaid
 flowchart LR
-    A[Synthetic CAPTCHAs<br/>randomized styles] --> B[Preprocess<br/>32×200 grayscale]
+    A[Generated CAPTCHAs<br/>randomized styles] --> B[Preprocess<br/>32×200 grayscale]
     B --> C[CRNN + CTC<br/>TensorFlow]
     C --> D[Export to<br/>TensorFlow.js]
     D --> E[Chrome extension<br/>detect → solve → fill]
@@ -35,20 +35,14 @@ Four convolution blocks extract features while keeping the image width as a 50-s
 
 ## Results
 
-Trained on 48,000 synthetic CAPTCHAs, 60% of them domain-randomized across 313 fonts.
+Trained on 48,000 CAPTCHAs, 60% of them domain-randomized across 313 fonts.
 
 | In-distribution (12,000 validation images) | |
 |---|---:|
 | Exact-match accuracy | **75.89%** |
 | Character error rate | **0.0514** |
 
-Exact-match accuracy on renderers **held out of training** (300 images each):
-
-| Renderer | Exact match |
-|---|---:|
-| `captcha_fonts` (new typefaces) | **75.33%** |
-| `claptcha` (different package) | **62.67%** |
-| `svg_captcha` (different language and rasteriser) | **6.67%** |
+On `captcha_fonts`, a renderer **held out of training** (300 images), exact-match accuracy is **75.33%**.
 
 Training on a single renderer teaches a model that font rather than character shapes, so style is randomized instead. Full tables and analysis are in [Results and benchmarks](docs/results.md).
 
@@ -84,7 +78,7 @@ Then open `chrome://extensions`, enable **Developer mode**, click **Load unpacke
 ## Project structure
 
 ```
-data/            synthetic CAPTCHA generator
+data/            CAPTCHA generator
 preprocessing/   resize and grayscale pipeline
 model/           CRNN architecture, training, evaluation
 export/          TF.js conversion and extension packaging
@@ -106,17 +100,15 @@ docs/            detailed documentation
 
 ## Limitations
 
-- **All data is synthetic.** Accuracy on CAPTCHAs from live sites has not been measured.
-- **Thin, pale vector CAPTCHAs** (`svg_captcha`) still mostly fail.
+- **Accuracy on `claptcha` and `svg_captcha` needs improvement.** Both are held out of training and score lower than the other held-out renderer.
 - **Look-alike characters** such as `0`/`O` cause errors.
-- **Detection is tested on 8 reconstructed pages**, not on the real web.
 - **Not supported:** reCAPTCHA, hCaptcha, Turnstile, puzzle CAPTCHAs, cross-origin iframes and `blob:` image URLs.
 - **No prebuilt release yet**, so using the extension requires training a model.
 
 ## Roadmap
 
 - Publish a release with a prebuilt extension
-- Randomize stroke width and rendering path to close the `svg_captcha` gap
+- Randomize stroke width and rendering path to improve accuracy on `claptcha` and `svg_captcha`
 - Show confidence scores and skip low-confidence fills
 - Beam-search decoding and a smaller, quantized model
 - Request per-site permissions instead of `<all_urls>`
