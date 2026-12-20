@@ -1,7 +1,7 @@
 """
 Out-of-distribution evaluation: run the trained model over every benchmark set.
 
-This answers the question the headline 97% cannot: how much of that number is
+This answers the question the headline accuracy cannot: how much of that number is
 "reads CAPTCHAs" and how much is "memorised one renderer". No retraining is
 involved — this measures the model exactly as shipped.
 

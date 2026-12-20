@@ -23,7 +23,7 @@ Variable length:
 Normalization — three options, and why BatchNorm won on the evidence:
     BatchNorm keeps moving-average statistics that lag behind fast-moving
     weights, so the inference path disagrees with the training path. That is
-    what made validation accuracy oscillate between ~97% and near-zero for the
+    what made validation accuracy oscillate between high and near-zero for the
     first ~16 epochs of the original run, and replacing it was the README's
     top future-work item.
 

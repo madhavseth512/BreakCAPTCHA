@@ -16,7 +16,7 @@ The renderers, roughly by distance from a conventional CAPTCHA library:
     captcha_baseline    captcha.ImageCaptcha with its bundled DroidSansMono.
                         This is what the project originally trained on, and the
                         cross-generator benchmark showed a model trained on it
-                        alone scored 95.67% here and 0-28% on everything else --
+                        alone does well here and badly on everything else --
                         it had learned the font, not character shapes.
     captcha_fonts       same library, system typefaces, library-default sizes.
                         Differs in TYPEFACE ONLY, which is what made it the

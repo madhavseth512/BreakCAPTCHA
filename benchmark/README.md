@@ -11,9 +11,8 @@ Each tool answers one question and writes a markdown table into `results/`.
 
 ## 1. Cross-generator evaluation — does the accuracy transfer?
 
-The project's first model was trained on exactly one renderer, so its headline
-97% could not distinguish *reads CAPTCHAs* from *memorised one library's font*.
-This is the tool that settled it — and that now measures every later model.
+In-distribution accuracy cannot distinguish *reads CAPTCHAs* from *memorised one
+library's font*. This tool measures the difference.
 
 ```bash
 python -m benchmark.build_sets --count 300      # render the sets
@@ -109,8 +108,8 @@ and `tf.loadLayersModel` then fails with `Unknown layer: GroupNormalization`.
 
 `LayerNormalization` *does* round-trip cleanly (1.1e-8) — but it then failed to
 converge on this task, stalling at the CTC blank plateau, so the model keeps
-**BatchNorm** with `momentum=0.9`. Both results are in the main README's
-[Challenges](../README.md#challenges--debugging); passing this gate is necessary,
+**BatchNorm** with `momentum=0.9`. Both results are in the project's
+[engineering notes](../docs/engineering-notes.md#challenges-and-debugging); passing this gate is necessary,
 not sufficient.
 
 ---

@@ -8,8 +8,8 @@ filename:
 Shaped by what the cross-generator benchmark measured (see benchmark/results/):
 
 1. Domain randomization, not just more renderers.
-   A model trained on one renderer scored 95.67% on it and 0-28% on every other
-   one -- it had learned the font. Training on four fixed renderers only gives
+   A model trained on one renderer does well on it and badly on every other
+   one -- it learns the font. Training on four fixed renderers only gives
    it four fonts to memorise. The fix is domain_random, which varies font,
    size, rotation, spacing, colour, warp, noise and blur on every image, so
    style is unlearnable and glyph shape is the only constant. It is weighted 3x
@@ -31,7 +31,7 @@ HELD-OUT GENERATORS
     Holding out three rather than one is what lets the benchmark say WHERE
     transfer breaks down instead of only that it does. Training on every
     available renderer would leave nothing to measure generalization with, and
-    the resulting number would mean exactly as little as the original 97% did.
+    the resulting number would mean exactly as little as an in-distribution score.
 
     The split is recorded in data/processed/dataset_info.json by preprocess.py,
     so evaluate_ood.py marks each row trained/held-out from fact.

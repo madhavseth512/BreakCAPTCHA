@@ -75,7 +75,7 @@ def convert(model_path, tfjs_output, extension_dir):
     print('       cd benchmark && node tfjs_roundtrip.mjs ../export/tfjs_model')
     print("  1. Download the three CPU-only TF.js bundles into extension/lib/")
     print("     (tf-core, tf-layers, tf-backend-cpu @4.10.0 — the monolithic")
-    print("      tf.min.js is CSP-blocked in MV3; see README Phase 6 for the")
+    print("      tf.min.js is CSP-blocked in MV3; see docs/extension.md for the")
     print("      one-liner that fetches all three).")
     print("  2. python extension/generate_icons.py")
     print("  3. chrome://extensions -> Developer mode -> Load unpacked -> extension/")

@@ -3,7 +3,7 @@
  *
  * This exists because tfjs-layers does NOT implement every Keras layer, and the
  * failure only shows up at load time in the browser — long after training has
- * been paid for. `GroupNormalization`, the change the README lists as top
+ * been paid for. `GroupNormalization`, the change the README listed as top
  * future work, is one of the missing ones: Keras trains it happily and the
  * converter emits it, but the extension can never load the result.
  *
